@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Bot Session - Minecraft Bot Manager</title>
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <nav class="navbar">
+        <div class="container">
+            <div class="navbar-brand">
+                <span class="navbar-icon">⛏️</span>
+                <span class="navbar-title">Minecraft Bot Manager</span>
+            </div>
+            <div class="navbar-actions">
+                <a href="/" class="btn btn-secondary">Back to Home</a>
+                <button id="logoutBtn" class="btn btn-secondary">Logout</button>
+            </div>
+        </div>
+    </nav>
+
+    <div class="container main-content">
+        <!-- Bot Info Header -->
+        <div class="card">
+            <div class="card-body">
+                <div class="bot-info-header">
+                    <div>
+                        <h1 id="botUsername" style="margin: 0;">Loading...</h1>
+                        <p id="botUptime" class="text-muted" style="margin: 5px 0 0 0;">Uptime: 0s</p>
+                    </div>
+                    <div>
+                        <p id="botStatus" class="bot-status">Connecting...</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="grid" style="margin-top: 20px;">
+            <!-- Chat Display Section -->
+            <div class="card" style="grid-column: span 2;">
+                <div class="card-header">
+                    <h2>In-Game Chat</h2>
+                </div>
+                <div class="card-body">
+                    <div id="chatDisplay" class="chat-display">
+                        <p class="text-muted">Waiting for messages...</p>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Controls Section -->
+            <div class="card">
+                <div class="card-header">
+                    <h2>Bot Controls</h2>
+                </div>
+                <div class="card-body">
+                    <!-- Send Message -->
+                    <div class="control-section">
+                        <h3>Send Message</h3>
+                        <form id="chatForm">
+                            <div class="form-group">
+                                <textarea 
+                                    id="chatInput" 
+                                    class="form-input" 
+                                    placeholder="Type message here..."
+                                    rows="3"
+                                    required
+                                ></textarea>
+                            </div>
+                            <button type="submit" class="btn btn-primary btn-block">Send</button>
+                        </form>
+                    </div>
+
+                    <!-- Anti-AFK Toggle -->
+                    <div class="control-section" style="margin-top: 20px;">
+                        <h3>Anti-AFK System</h3>
+                        <div class="toggle-container">
+                            <label class="toggle-switch">
+                                <input type="checkbox" id="antiAfkToggle">
+                                <span class="toggle-slider"></span>
+                            </label>
+                            <span id="antiAfkStatus" class="toggle-label">Disabled</span>
+                        </div>
+                        <p class="text-muted" style="margin-top: 10px; font-size: 13px;">
+                            Automatically jumps every 5 seconds to prevent AFK kick
+                        </p>
+                    </div>
+
+                    <!-- Delete Bot -->
+                    <div class="control-section" style="margin-top: 20px;">
+                        <button id="deleteBotBtn" class="btn btn-danger btn-block">Stop & Delete Bot</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="session.js"></script>
+</body>
+</html>
