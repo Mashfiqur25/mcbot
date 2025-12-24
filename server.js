@@ -7,7 +7,7 @@ const { SocksClient } = require('socks');
 const https = require('https');
 
 const app = express();
-const PORT = process.env.PORT || 80;
+const PORT = process.env.PORT || 3000;
 
 // Store for active bot sessions
 const activeBots = new Map();
