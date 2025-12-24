@@ -237,15 +237,67 @@ app.delete('/api/proxy/:index', isAuthenticated, (req, res) => {
 function setupBotEvents(bot, botData, chatHistory, botId, botConfig, proxyConfig) {
     let antiAFKInterval = null;
     let reconnectTimer = null;
+    let isReconnecting = false;
+    
+    // Function to attempt reconnection
+    const attemptReconnect = async () => {
+        if (!activeBots.has(botId)) {
+            // Bot was deleted, stop reconnecting
+            if (reconnectTimer) {
+                clearTimeout(reconnectTimer);
+                reconnectTimer = null;
+            }
+            isReconnecting = false;
+            return;
+        }
+        
+        if (isReconnecting) {
+            // Already reconnecting, schedule next attempt
+            reconnectTimer = setTimeout(attemptReconnect, 5000);
+            return;
+        }
+        
+        isReconnecting = true;
+        botData.status = 'Reconnecting...';
+        chatHistory.push({ type: 'status', message: '⟳ Attempting to reconnect in 5 seconds...', timestamp: Date.now() });
+        console.log(`Bot ${botId} will attempt reconnect in 5 seconds...`);
+        
+        reconnectTimer = setTimeout(async () => {
+            if (!activeBots.has(botId)) {
+                isReconnecting = false;
+                return;
+            }
+            
+            try {
+                console.log(`Bot ${botId} reconnecting now...`);
+                chatHistory.push({ type: 'status', message: '⟳ Reconnecting now...', timestamp: Date.now() });
+                
+                const newBot = await createBotWithProxy(botConfig, proxyConfig);
+                botData.bot = newBot;
+                isReconnecting = false;
+                setupBotEvents(newBot, botData, chatHistory, botId, botConfig, proxyConfig);
+                chatHistory.push({ type: 'status', message: '⟳ Reconnection initiated successfully', timestamp: Date.now() });
+            } catch (err) {
+                isReconnecting = false;
+                chatHistory.push({ type: 'status', message: `✗ Reconnect failed: ${err.message}`, timestamp: Date.now() });
+                console.error(`Bot ${botId} reconnect error:`, err.message);
+                
+                // Schedule next reconnection attempt
+                attemptReconnect();
+            }
+        }, 5000);
+    };
     
     bot.on('spawn', () => {
         botData.status = 'Connected';
+        isReconnecting = false;
         chatHistory.push({ type: 'status', message: '✓ Bot spawned and ready in game', timestamp: Date.now() });
         console.log(`Bot ${botId} spawned successfully`);
     });
 
     bot.on('login', () => {
         botData.status = 'Connected';
+        isReconnecting = false;
         chatHistory.push({ type: 'status', message: '✓ Bot logged in successfully', timestamp: Date.now() });
         console.log(`Bot ${botId} logged in`);
     });
@@ -283,30 +335,8 @@ function setupBotEvents(bot, botData, chatHistory, botId, botConfig, proxyConfig
             antiAFKInterval = null;
         }
         
-        if (reconnectTimer) {
-            clearTimeout(reconnectTimer);
-        }
-        
-        // Unlimited reconnection attempts
-        if (activeBots.has(botId)) {
-            reconnectTimer = setTimeout(async () => {
-                if (activeBots.has(botId)) {
-                    botData.status = 'Reconnecting...';
-                    chatHistory.push({ type: 'status', message: '⟳ Attempting to reconnect...', timestamp: Date.now() });
-                    console.log(`Bot ${botId} attempting reconnect...`);
-                    
-                    try {
-                        const newBot = await createBotWithProxy(botConfig, proxyConfig);
-                        botData.bot = newBot;
-                        setupBotEvents(newBot, botData, chatHistory, botId, botConfig, proxyConfig);
-                        chatHistory.push({ type: 'status', message: '⟳ Reconnection initiated', timestamp: Date.now() });
-                    } catch (err) {
-                        chatHistory.push({ type: 'status', message: `✗ Reconnect failed: ${err.message}`, timestamp: Date.now() });
-                        console.error(`Bot ${botId} reconnect error:`, err.message);
-                    }
-                }
-            }, 5000);
-        }
+        // Start continuous reconnection attempts
+        attemptReconnect();
     });
 
     // Anti-AFK toggle handler
@@ -331,6 +361,9 @@ function setupBotEvents(bot, botData, chatHistory, botId, botConfig, proxyConfig
             }
         }
     };
+    
+    // Store reconnect timer reference for cleanup
+    botData.reconnectTimer = reconnectTimer;
 }
 
 // Create bot function with proxy support
@@ -525,14 +558,22 @@ app.delete('/api/bot/:id', isAuthenticated, (req, res) => {
     
     if (botData) {
         if (botData.bot) {
-            botData.bot.end();
+            try {
+                botData.bot.end();
+            } catch (err) {
+                console.error('Error ending bot:', err);
+            }
         }
         if (botData.uptimeInterval) {
             clearInterval(botData.uptimeInterval);
         }
+        if (botData.reconnectTimer) {
+            clearTimeout(botData.reconnectTimer);
+        }
         activeBots.delete(botId);
         botChatHistory.delete(botId);
         antiAFKStatus.delete(botId);
+        console.log(`Bot ${botId} stopped and deleted`);
         res.json({ success: true });
     } else {
         res.json({ success: false, message: 'Bot not found' });
