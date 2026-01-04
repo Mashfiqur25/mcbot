@@ -1,599 +1,731 @@
 const express = require('express');
-const session = require('express-session');
 const bodyParser = require('body-parser');
-const path = require('path');
 const mineflayer = require('mineflayer');
 const { SocksClient } = require('socks');
-const https = require('https');
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+const PASSWORD = 'admin123';
+const PERSISTENCE_FILE = 'bot_persistence.json';
 
-// Store for active bot sessions
-const activeBots = new Map();
-const botChatHistory = new Map();
-const antiAFKStatus = new Map();
+// In-memory storage
+const authTokens = new Set();
+const bots = new Map();
+const proxies = [];
+let botIdCounter = 1;
 
 // Middleware
 app.use(bodyParser.json());
 app.use(bodyParser.urlencoded({ extended: true }));
-app.use(express.static('public'));
-app.use(session({
-    secret: 'minecraft-bot-secret-key-change-this',
-    resave: false,
-    saveUninitialized: false,
-    cookie: { maxAge: 24 * 60 * 60 * 1000 }
-}));
 
-// Login password (change this to your desired password)
-const LOGIN_PASSWORD = 'admin123';
+// Cache prevention headers
+const noCacheHeaders = (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  next();
+};
 
-// Store proxies with status
-let proxies = [];
+// Apply no-cache to all routes
+app.use(noCacheHeaders);
 
-// Function to get external IP address
-async function getExternalIP(proxyConfig = null) {
-    return new Promise((resolve) => {
-        if (proxyConfig && proxyConfig.host) {
-            // Get IP through proxy
-            SocksClient.createConnection({
-                proxy: {
-                    host: proxyConfig.host,
-                    port: proxyConfig.port,
-                    type: 5,
-                    userId: proxyConfig.username || undefined,
-                    password: proxyConfig.password || undefined
-                },
-                command: 'connect',
-                destination: {
-                    host: 'api.ipify.org',
-                    port: 443
-                },
-                timeout: 10000
-            }).then(info => {
-                const options = {
-                    hostname: 'api.ipify.org',
-                    port: 443,
-                    path: '/',
-                    method: 'GET',
-                    socket: info.socket
-                };
+// Root redirect - MUST be before authentication middleware
+app.get('/', (req, res) => {
+  const token = req.headers.cookie?.split('auth_token=')[1]?.split(';')[0];
+  if (token && authTokens.has(token)) {
+    // Authenticated - redirect to index
+    return res.redirect('/index.html');
+  } else {
+    // Not authenticated - redirect to login
+    return res.redirect('/login.html');
+  }
+});
 
-                const req = https.request(options, (res) => {
-                    let data = '';
-                    res.on('data', (chunk) => { data += chunk; });
-                    res.on('end', () => {
-                        info.socket.destroy();
-                        resolve(data.trim() || 'Unknown');
-                    });
-                });
-
-                req.on('error', () => {
-                    info.socket.destroy();
-                    resolve('Unable to fetch IP');
-                });
-
-                req.end();
-            }).catch(() => {
-                resolve('Proxy connection failed');
-            });
-        } else {
-            // Get IP without proxy
-            https.get('https://api.ipify.org', (res) => {
-                let data = '';
-                res.on('data', (chunk) => { data += chunk; });
-                res.on('end', () => resolve(data.trim() || 'Unknown'));
-            }).on('error', () => {
-                resolve('Unable to fetch IP');
-            });
-        }
-    });
-}
-// Function to check proxy status
-async function checkProxyStatus(proxy) {
-    return new Promise((resolve) => {
-        const timeout = setTimeout(() => {
-            resolve('dead');
-        }, 8000);
-
-        const options = {
-            proxy: {
-                host: proxy.host,
-                port: proxy.port,
-                type: 5,
-                userId: proxy.username || undefined,
-                password: proxy.password || undefined
-            },
-            command: 'connect',
-            destination: {
-                host: 'www.google.com',
-                port: 80
-            },
-            timeout: 8000
-        };
-
-        SocksClient.createConnection(options)
-            .then((info) => {
-                clearTimeout(timeout);
-                info.socket.destroy();
-                resolve('live');
-            })
-            .catch(() => {
-                clearTimeout(timeout);
-                resolve('dead');
-            });
-    });
-}
-
-// Authentication middleware
-function isAuthenticated(req, res, next) {
-    if (req.session.authenticated) {
-        return next();
+// Authentication middleware for static files
+app.use((req, res, next) => {
+  // Allow login page and styles without auth
+  if (req.path === '/login.html' || req.path === '/styles.css') {
+    return next();
+  }
+  
+  // Check auth for protected files
+  if (req.path.endsWith('.html') || req.path.endsWith('.js')) {
+    const token = req.headers.cookie?.split('auth_token=')[1]?.split(';')[0];
+    if (!token || !authTokens.has(token)) {
+      // Redirect to login page
+      return res.redirect('/login.html');
     }
-    res.status(401).json({ authenticated: false });
-}
+  }
+  
+  next();
+});
 
-// Login endpoint
+// Serve static files
+app.use(express.static(path.join(__dirname, 'public')));
+
+// Authentication middleware for API
+const requireAuth = (req, res, next) => {
+  const token = req.headers.cookie?.split('auth_token=')[1]?.split(';')[0];
+  if (!token || !authTokens.has(token)) {
+    return res.status(401).json({ error: 'Unauthorized' });
+  }
+  next();
+};
+
+// API Routes
 app.post('/api/login', (req, res) => {
-    const { password } = req.body;
-    if (password === LOGIN_PASSWORD) {
-        req.session.authenticated = true;
-        res.json({ success: true });
-    } else {
-        res.json({ success: false, message: 'Incorrect password' });
-    }
+  const { password } = req.body;
+  if (password === PASSWORD) {
+    const token = crypto.randomBytes(32).toString('hex');
+    authTokens.add(token);
+    res.json({ success: true, token });
+  } else {
+    res.status(401).json({ success: false, error: 'Invalid password' });
+  }
 });
 
-// Logout endpoint
 app.post('/api/logout', (req, res) => {
-    req.session.destroy();
-    res.json({ success: true });
+  const token = req.headers.cookie?.split('auth_token=')[1]?.split(';')[0];
+  if (token) authTokens.delete(token);
+  res.json({ success: true });
 });
 
-// Check authentication status
 app.get('/api/check-auth', (req, res) => {
-    res.json({ authenticated: !!req.session.authenticated });
+  const token = req.headers.cookie?.split('auth_token=')[1]?.split(';')[0];
+  res.json({ authenticated: token && authTokens.has(token) });
 });
 
-// Get all active sessions
-app.get('/api/sessions', isAuthenticated, (req, res) => {
-    const sessions = Array.from(activeBots.entries()).map(([id, bot]) => ({
-        id,
-        username: bot.username,
-        uptime: bot.uptime,
-        status: bot.status,
-        startTime: bot.startTime
-    }));
-    res.json(sessions);
-});
-
-// Add proxy
-app.post('/api/proxy/add', isAuthenticated, async (req, res) => {
+// Proxy Management
+app.post('/api/proxy/add', requireAuth, async (req, res) => {
+  try {
     const { host, port, username, password } = req.body;
-    const newProxy = { 
-        host, 
-        port: parseInt(port), 
-        username, 
-        password,
-        status: 'checking'
+    console.log(`[API] Adding proxy: ${host}:${port}`);
+    
+    const proxy = { 
+      host, 
+      port: parseInt(port), 
+      username: username || '', 
+      password: password || '', 
+      status: 'checking' 
     };
-    proxies.push(newProxy);
+    proxies.push(proxy);
     
-    // Check proxy status in background
-    checkProxyStatus(newProxy).then(status => {
-        newProxy.status = status;
+    // Check proxy status
+    checkProxyStatus(proxies.length - 1);
+    savePersistence();
+    
+    console.log(`[SUCCESS] Proxy added: ${host}:${port}`);
+    res.json({ success: true, index: proxies.length - 1 });
+  } catch (err) {
+    console.error('[ERROR] Failed to add proxy:', err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.get('/api/proxy/list', requireAuth, (req, res) => {
+  res.json({ proxies });
+});
+
+app.post('/api/proxy/check/:index', requireAuth, async (req, res) => {
+  const index = parseInt(req.params.index);
+  if (index >= 0 && index < proxies.length) {
+    await checkProxyStatus(index);
+    res.json({ success: true, status: proxies[index].status });
+  } else {
+    res.status(404).json({ error: 'Proxy not found' });
+  }
+});
+
+app.post('/api/proxy/check-all', requireAuth, async (req, res) => {
+  for (let i = 0; i < proxies.length; i++) {
+    await checkProxyStatus(i);
+  }
+  res.json({ success: true });
+});
+
+app.delete('/api/proxy/:index', requireAuth, (req, res) => {
+  const index = parseInt(req.params.index);
+  if (index >= 0 && index < proxies.length) {
+    proxies.splice(index, 1);
+    savePersistence();
+    res.json({ success: true });
+  } else {
+    res.status(404).json({ error: 'Proxy not found' });
+  }
+});
+
+async function checkProxyStatus(index) {
+  proxies[index].status = 'checking';
+  try {
+    const options = {
+      proxy: {
+        host: proxies[index].host,
+        port: proxies[index].port,
+        type: 5,
+        userId: proxies[index].username,
+        password: proxies[index].password
+      },
+      command: 'connect',
+      destination: { host: 'google.com', port: 80 },
+      timeout: 10000
+    };
+    
+    await SocksClient.createConnection(options);
+    proxies[index].status = 'live';
+  } catch (err) {
+    proxies[index].status = 'dead';
+  }
+}
+
+// Bot Management
+app.post('/api/bot/create', requireAuth, (req, res) => {
+  try {
+    const { username, host, port, version, useProxy, proxyIndex, loginCommand } = req.body;
+    
+    console.log(`[API] Creating bot: ${username} -> ${host}:${port}`);
+    
+    const botId = botIdCounter++;
+    const botConfig = {
+      id: botId,
+      username,
+      host,
+      port: parseInt(port) || 25565,
+      version,
+      useProxy: useProxy === true || useProxy === 'true',
+      proxyIndex: parseInt(proxyIndex) || 0,
+      loginCommand: loginCommand || '',
+      antiAFK: true,
+      status: 'Connecting...',
+      chatHistory: [],
+      startTime: Date.now(),
+      reconnecting: false,
+      loginCommandExecuted: false
+    };
+    
+    bots.set(botId, botConfig);
+    createBot(botId);
+    savePersistence();
+    
+    console.log(`[SUCCESS] Bot created with ID: ${botId}`);
+    res.json({ success: true, id: botId });
+  } catch (err) {
+    console.error('[ERROR] Failed to create bot:', err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.get('/api/sessions', requireAuth, (req, res) => {
+  const sessions = Array.from(bots.values()).map(bot => ({
+    id: bot.id,
+    username: bot.username,
+    host: bot.host,
+    port: bot.port,
+    status: bot.status,
+    uptime: Date.now() - bot.startTime,
+    connectionType: bot.useProxy ? 'proxy' : 'direct',
+    proxyInfo: bot.useProxy && proxies[bot.proxyIndex] ? 
+      `${proxies[bot.proxyIndex].host}:${proxies[bot.proxyIndex].port}` : null
+  }));
+  res.json({ sessions });
+});
+
+app.get('/api/bot/:id', requireAuth, (req, res) => {
+  const botId = parseInt(req.params.id);
+  const bot = bots.get(botId);
+  
+  if (!bot) {
+    return res.status(404).json({ error: 'Bot not found' });
+  }
+  
+  res.json({
+    id: bot.id,
+    username: bot.username,
+    host: bot.host,
+    port: bot.port,
+    status: bot.status,
+    uptime: Date.now() - bot.startTime,
+    connectionType: bot.useProxy ? 'proxy' : 'direct',
+    proxyInfo: bot.useProxy && proxies[bot.proxyIndex] ? 
+      `${proxies[bot.proxyIndex].host}:${proxies[bot.proxyIndex].port}` : null,
+    chatHistory: bot.chatHistory,
+    antiAFK: bot.antiAFK,
+    loginCommand: bot.loginCommand
+  });
+});
+
+app.post('/api/bot/:id/chat', requireAuth, (req, res) => {
+  const botId = parseInt(req.params.id);
+  const bot = bots.get(botId);
+  const { message } = req.body;
+  
+  if (!bot) {
+    return res.status(404).json({ error: 'Bot not found' });
+  }
+  
+  if (!bot.instance || !bot.loggedIn) {
+    return res.status(400).json({ error: 'Bot not logged in yet' });
+  }
+  
+  try {
+    bot.instance.chat(message);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/bot/:id/antiafk', requireAuth, (req, res) => {
+  const botId = parseInt(req.params.id);
+  const bot = bots.get(botId);
+  
+  if (!bot) {
+    return res.status(404).json({ error: 'Bot not found' });
+  }
+  
+  bot.antiAFK = !bot.antiAFK;
+  
+  if (bot.antiAFK && bot.instance && bot.instance.entity) {
+    startAntiAFK(botId);
+  } else if (!bot.antiAFK && bot.antiAFKInterval) {
+    clearInterval(bot.antiAFKInterval);
+    bot.antiAFKInterval = null;
+  }
+  
+  savePersistence();
+  res.json({ success: true, enabled: bot.antiAFK });
+});
+
+app.post('/api/bot/:id/logincommand', requireAuth, (req, res) => {
+  const botId = parseInt(req.params.id);
+  const bot = bots.get(botId);
+  const { command } = req.body;
+  
+  if (!bot) {
+    return res.status(404).json({ error: 'Bot not found' });
+  }
+  
+  bot.loginCommand = command || '';
+  savePersistence();
+  res.json({ success: true });
+});
+
+app.delete('/api/bot/:id', requireAuth, (req, res) => {
+  const botId = parseInt(req.params.id);
+  const bot = bots.get(botId);
+  
+  if (!bot) {
+    return res.status(404).json({ error: 'Bot not found' });
+  }
+  
+  console.log(`[API] Deleting bot: ${bot.username} (ID: ${botId})`);
+  
+  // Mark bot as deleted to prevent error handlers from triggering
+  bot.deleted = true;
+  
+  // Clean up bot instance safely
+  if (bot.instance) {
+    try {
+      // Remove all listeners first to prevent any callbacks
+      bot.instance.removeAllListeners();
+      // End the connection gracefully
+      bot.instance.end();
+    } catch (err) {
+      // Ignore any errors during cleanup
+      console.log(`[LOG] Bot cleanup error (ignored): ${err.message}`);
+    }
+  }
+  
+  // Clear all intervals and timeouts
+  if (bot.antiAFKInterval) {
+    clearInterval(bot.antiAFKInterval);
+    bot.antiAFKInterval = null;
+  }
+  if (bot.reconnectTimeout) {
+    clearTimeout(bot.reconnectTimeout);
+    bot.reconnectTimeout = null;
+  }
+  
+  // Remove from bots map
+  bots.delete(botId);
+  savePersistence();
+  
+  console.log(`[SUCCESS] Bot deleted: ${bot.username} (ID: ${botId})`);
+  res.json({ success: true });
+});
+
+// Bot creation and management
+function createBot(botId) {
+  const bot = bots.get(botId);
+  if (!bot) return;
+  
+  bot.reconnecting = false;
+  bot.loginCommandExecuted = false;
+  
+  const botOptions = {
+    host: bot.host,
+    port: bot.port,
+    username: bot.username,
+    version: bot.version,
+    profileKeys: false,
+    hideErrors: true
+  };
+  
+  if (bot.useProxy && proxies[bot.proxyIndex]) {
+    const proxy = proxies[bot.proxyIndex];
+    botOptions.connect = (client) => {
+      SocksClient.createConnection({
+        proxy: {
+          host: proxy.host,
+          port: proxy.port,
+          type: 5,
+          userId: proxy.username,
+          password: proxy.password
+        },
+        command: 'connect',
+        destination: { host: bot.host, port: bot.port },
+        timeout: 15000
+      }).then(info => {
+        client.setSocket(info.socket);
+        client.emit('connect');
+      }).catch(err => {
+        if (bots.has(botId) && !bot.deleted) {
+          addChatMessage(botId, `⚠ Proxy error: ${err.message}`, 'error');
+          scheduleReconnect(botId);
+        }
+      });
+    };
+  }
+  
+  try {
+    const botInstance = mineflayer.createBot(botOptions);
+    bot.instance = botInstance;
+    bot.loggedIn = false;
+    bot.deleted = false;
+    
+    // CRITICAL: Add error handler FIRST before any other event handlers
+    // This prevents unhandled error crashes
+    botInstance.on('error', (err) => {
+      if (bot.deleted || !bots.has(botId)) {
+        // Bot was deleted, ignore all errors silently
+        return;
+      }
+      // Log error but don't crash
+      console.log(`[BOT ERROR] ${bot.username}: ${err.message}`);
+      addChatMessage(botId, `⚠ ${err.message}`, 'error');
+      bot.status = `⚠ ${err.message}`;
+      scheduleReconnect(botId);
     });
     
-    res.json({ success: true, proxies });
-});
-
-// Get proxies
-app.get('/api/proxy/list', isAuthenticated, (req, res) => {
-    res.json(proxies);
-});
-
-// Check single proxy status
-app.post('/api/proxy/check/:index', isAuthenticated, async (req, res) => {
-    const index = parseInt(req.params.index);
-    if (index >= 0 && index < proxies.length) {
-        proxies[index].status = 'checking';
-        const status = await checkProxyStatus(proxies[index]);
-        proxies[index].status = status;
-        res.json({ success: true, status, proxies });
-    } else {
-        res.json({ success: false, message: 'Invalid proxy index' });
-    }
-});
-
-// Check all proxies status
-app.post('/api/proxy/check-all', isAuthenticated, async (req, res) => {
-    // Set all to checking
-    proxies.forEach(proxy => proxy.status = 'checking');
+    const loginTimeout = setTimeout(() => {
+      if (bot.deleted || !bots.has(botId)) return;
+      addChatMessage(botId, '⚠ Connection timeout', 'error');
+      scheduleReconnect(botId);
+    }, 15000);
     
-    // Check all proxies
-    const statusChecks = proxies.map(proxy => checkProxyStatus(proxy));
-    const statuses = await Promise.all(statusChecks);
-    
-    // Update statuses
-    proxies.forEach((proxy, index) => {
-        proxy.status = statuses[index];
-    });
-    
-    res.json({ success: true, proxies });
-});
-
-// Delete proxy
-app.delete('/api/proxy/:index', isAuthenticated, (req, res) => {
-    const index = parseInt(req.params.index);
-    if (index >= 0 && index < proxies.length) {
-        proxies.splice(index, 1);
-        res.json({ success: true, proxies });
-    } else {
-        res.json({ success: false, message: 'Invalid proxy index' });
-    }
-});
-
-// Helper function to setup bot events
-function setupBotEvents(bot, botData, chatHistory, botId, botConfig, proxyConfig) {
-    let antiAFKInterval = null;
-    let reconnectTimer = null;
-    let isReconnecting = false;
-    
-    // Function to attempt reconnection
-    const attemptReconnect = async () => {
-        if (!activeBots.has(botId)) {
-            // Bot was deleted, stop reconnecting
-            if (reconnectTimer) {
-                clearTimeout(reconnectTimer);
-                reconnectTimer = null;
-            }
-            isReconnecting = false;
-            return;
-        }
-        
-        if (isReconnecting) {
-            // Already reconnecting, schedule next attempt
-            reconnectTimer = setTimeout(attemptReconnect, 5000);
-            return;
-        }
-        
-        isReconnecting = true;
-        botData.status = 'Reconnecting...';
-        chatHistory.push({ type: 'status', message: '⟳ Attempting to reconnect in 5 seconds...', timestamp: Date.now() });
-        console.log(`Bot ${botId} will attempt reconnect in 5 seconds...`);
-        
-        reconnectTimer = setTimeout(async () => {
-            if (!activeBots.has(botId)) {
-                isReconnecting = false;
-                return;
-            }
-            
+    botInstance.once('login', () => {
+      if (bot.deleted || !bots.has(botId)) return;
+      clearTimeout(loginTimeout);
+      bot.loggedIn = true;
+      bot.status = '✓ Logged in - Chat enabled';
+      addChatMessage(botId, '✓ Logged in - Chat enabled', 'success');
+      
+      if (bot.loginCommand && !bot.loginCommandExecuted) {
+        setTimeout(() => {
+          if (bot.deleted || !bots.has(botId)) return;
+          if (bot.instance && bot.loggedIn) {
             try {
-                console.log(`Bot ${botId} reconnecting now...`);
-                chatHistory.push({ type: 'status', message: '⟳ Reconnecting now...', timestamp: Date.now() });
-                
-                const newBot = await createBotWithProxy(botConfig, proxyConfig);
-                botData.bot = newBot;
-                isReconnecting = false;
-                setupBotEvents(newBot, botData, chatHistory, botId, botConfig, proxyConfig);
-                chatHistory.push({ type: 'status', message: '⟳ Reconnection initiated successfully', timestamp: Date.now() });
+              bot.instance.chat(bot.loginCommand);
+              addChatMessage(botId, `✓ Executed login command: ${bot.loginCommand}`, 'success');
+              bot.loginCommandExecuted = true;
             } catch (err) {
-                isReconnecting = false;
-                chatHistory.push({ type: 'status', message: `✗ Reconnect failed: ${err.message}`, timestamp: Date.now() });
-                console.error(`Bot ${botId} reconnect error:`, err.message);
-                
-                // Schedule next reconnection attempt
-                attemptReconnect();
+              // Ignore command errors
             }
-        }, 5000);
-    };
+          }
+        }, 1000);
+      }
+    });
     
-    bot.on('spawn', () => {
-        botData.status = 'Connected';
-        isReconnecting = false;
-        chatHistory.push({ type: 'status', message: '✓ Bot spawned and ready in game', timestamp: Date.now() });
-        console.log(`Bot ${botId} spawned successfully`);
+    botInstance.once('spawn', () => {
+      if (bot.deleted || !bots.has(botId)) return;
+      bot.status = '✓ Spawned in game - Ready!';
+      addChatMessage(botId, '✓ Spawned in game - Ready!', 'success');
+      
+      if (bot.antiAFK) {
+        startAntiAFK(botId);
+      }
     });
-
-    bot.on('login', () => {
-        botData.status = 'Connected';
-        isReconnecting = false;
-        chatHistory.push({ type: 'status', message: '✓ Bot logged in successfully', timestamp: Date.now() });
-        console.log(`Bot ${botId} logged in`);
-    });
-
-    bot.on('message', (jsonMsg) => {
-        try {
-            const text = jsonMsg.toString();
-            chatHistory.push({ type: 'chat', message: text, timestamp: Date.now() });
-            if (chatHistory.length > 100) chatHistory.shift();
-        } catch (err) {
-            console.error('Error processing message:', err);
-        }
-    });
-
-    bot.on('kicked', (reason) => {
-        botData.status = 'Disconnected';
-        const kickReason = typeof reason === 'string' ? reason : JSON.stringify(reason);
-        chatHistory.push({ type: 'status', message: `✗ Kicked: ${kickReason}`, timestamp: Date.now() });
-        console.log(`Bot ${botId} kicked: ${kickReason}`);
-    });
-
-    bot.on('error', (err) => {
-        botData.status = 'Error';
-        chatHistory.push({ type: 'status', message: `✗ Error: ${err.message}`, timestamp: Date.now() });
-        console.error(`Bot ${botId} error:`, err.message);
-    });
-
-    bot.on('end', () => {
-        botData.status = 'Disconnected';
-        chatHistory.push({ type: 'status', message: '✗ Bot disconnected', timestamp: Date.now() });
-        console.log(`Bot ${botId} disconnected`);
-        
-        if (antiAFKInterval) {
-            clearInterval(antiAFKInterval);
-            antiAFKInterval = null;
-        }
-        
-        // Start continuous reconnection attempts
-        attemptReconnect();
-    });
-
-    // Anti-AFK toggle handler
-    botData.toggleAntiAFK = (enabled) => {
-        if (enabled) {
-            antiAFKInterval = setInterval(() => {
-                if (bot && botData.status === 'Connected') {
-                    try {
-                        bot.setControlState('jump', true);
-                        setTimeout(() => {
-                            if (bot) bot.setControlState('jump', false);
-                        }, 100);
-                    } catch (err) {
-                        console.error('Anti-AFK error:', err);
-                    }
-                }
-            }, 5000);
-        } else {
-            if (antiAFKInterval) {
-                clearInterval(antiAFKInterval);
-                antiAFKInterval = null;
-            }
-        }
-    };
     
-    // Store reconnect timer reference for cleanup
-    botData.reconnectTimer = reconnectTimer;
+    botInstance.on('message', (message) => {
+      if (bot.deleted || !bots.has(botId)) return;
+      try {
+        addChatMessage(botId, message.toString(), 'chat');
+      } catch (err) {
+        // Ignore message errors
+      }
+    });
+    
+    botInstance.on('kicked', (reason) => {
+      if (bot.deleted || !bots.has(botId)) return;
+      try {
+        const kickMsg = typeof reason === 'string' ? reason : JSON.stringify(reason);
+        addChatMessage(botId, `✗ Kicked: ${kickMsg}`, 'error');
+        bot.status = `✗ Kicked: ${kickMsg}`;
+        scheduleReconnect(botId);
+      } catch (err) {
+        // Ignore kick handling errors
+      }
+    });
+    
+    botInstance.on('end', () => {
+      if (bot.deleted || !bots.has(botId)) return;
+      if (!bot.reconnecting) {
+        scheduleReconnect(botId);
+      }
+    });
+    
+  } catch (err) {
+    if (bot.deleted || !bots.has(botId)) return;
+    console.log(`[BOT CREATE ERROR] ${bot.username}: ${err.message}`);
+    addChatMessage(botId, `⚠ ${err.message}`, 'error');
+    bot.status = `⚠ ${err.message}`;
+    scheduleReconnect(botId);
+  }
 }
 
-// Create bot function with proxy support
-async function createBotWithProxy(config, proxyConfig) {
-    const finalConfig = {
-        username: config.username,
-        version: config.version,
-        auth: 'offline',
-        hideErrors: false,
-        checkTimeoutInterval: 60000,
-        connect: (client) => {
-            if (proxyConfig && proxyConfig.host) {
-                // Connect through SOCKS5 proxy
-                console.log(`Connecting to ${config.host}:${config.port} via proxy ${proxyConfig.host}:${proxyConfig.port}`);
-                
-                const options = {
-                    proxy: {
-                        host: proxyConfig.host,
-                        port: proxyConfig.port,
-                        type: 5,
-                        userId: proxyConfig.username || undefined,
-                        password: proxyConfig.password || undefined
-                    },
-                    command: 'connect',
-                    destination: {
-                        host: config.host,
-                        port: config.port
-                    },
-                    timeout: 15000
-                };
-
-                SocksClient.createConnection(options)
-                    .then(info => {
-                        console.log('Proxy connection established, connecting to Minecraft server...');
-                        client.setSocket(info.socket);
-                        client.emit('connect');
-                    })
-                    .catch(err => {
-                        console.error('Proxy connection failed:', err.message);
-                        client.emit('error', new Error(`Proxy failed: ${err.message}`));
-                    });
-            } else {
-                // Direct connection
-                console.log(`Connecting directly to ${config.host}:${config.port}`);
-                const net = require('net');
-                const socket = net.createConnection({
-                    host: config.host,
-                    port: config.port
-                });
-                
-                socket.on('connect', () => {
-                    client.setSocket(socket);
-                    client.emit('connect');
-                });
-                
-                socket.on('error', (err) => {
-                    client.emit('error', err);
-                });
-            }
-        }
-    };
+function scheduleReconnect(botId) {
+  const bot = bots.get(botId);
+  if (!bot || bot.reconnecting || bot.deleted) return;
+  
+  bot.reconnecting = true;
+  bot.loggedIn = false;
+  
+  if (bot.instance) {
+    try {
+      bot.instance.removeAllListeners();
+    } catch (err) {
+      // Ignore cleanup errors
+    }
+  }
+  if (bot.antiAFKInterval) {
+    clearInterval(bot.antiAFKInterval);
+    bot.antiAFKInterval = null;
+  }
+  
+  let countdown = 5;
+  const countdownMsg = { text: '', type: 'error', timestamp: Date.now() };
+  
+  const countdownInterval = setInterval(() => {
+    if (bot.deleted || !bots.has(botId)) {
+      clearInterval(countdownInterval);
+      return;
+    }
     
-    return mineflayer.createBot(finalConfig);
+    countdownMsg.text = `⟳ Reconnecting in ${countdown} seconds...`;
+    countdownMsg.timestamp = Date.now();
+    
+    if (bot.chatHistory.length > 0 && bot.chatHistory[bot.chatHistory.length - 1].text.startsWith('⟳')) {
+      bot.chatHistory[bot.chatHistory.length - 1] = { ...countdownMsg };
+    } else {
+      bot.chatHistory.push({ ...countdownMsg });
+    }
+    
+    bot.status = countdownMsg.text;
+    countdown--;
+    
+    if (countdown < 0) {
+      clearInterval(countdownInterval);
+      if (!bot.deleted && bots.has(botId)) {
+        createBot(botId);
+      }
+    }
+  }, 1000);
+  
+  bot.reconnectTimeout = countdownInterval;
 }
 
-// Create bot endpoint
-app.post('/api/bot/create', isAuthenticated, async (req, res) => {
-    const { username, host, port, version, useProxy, proxyIndex } = req.body;
+function startAntiAFK(botId) {
+  const bot = bots.get(botId);
+  if (!bot || !bot.instance || !bot.instance.entity) return;
+  
+  if (bot.antiAFKInterval) clearInterval(bot.antiAFKInterval);
+  
+  let actionIndex = 0;
+  const actions = ['jump', 'look', 'forward', 'sneak', 'sprint', 'swing'];
+  
+  bot.antiAFKInterval = setInterval(() => {
+    if (!bot.instance || !bot.instance.entity) {
+      clearInterval(bot.antiAFKInterval);
+      return;
+    }
     
-    const botId = `${username}_${Date.now()}`;
-    const chatHistory = [];
+    const action = actions[actionIndex % actions.length];
     
     try {
-        const botConfig = {
-            username: username,
-            host: host,
-            port: parseInt(port),
-            version: version
-        };
-
-        let proxyConfig = null;
-        if (useProxy && proxyIndex !== undefined && proxyIndex !== '' && proxies[parseInt(proxyIndex)]) {
-            proxyConfig = proxies[parseInt(proxyIndex)];
-            console.log(`Bot will use proxy: ${proxyConfig.host}:${proxyConfig.port}`);
-        } else {
-            console.log(`Bot will connect directly (no proxy)`);
-        }
-
-        // Get IP address before creating bot
-        const ipAddress = await getExternalIP(proxyConfig);
-        console.log(`Connection IP: ${ipAddress}`);
-        
-        const bot = await createBotWithProxy(botConfig, proxyConfig);
-        
-        const botData = {
-            bot,
-            username,
-            startTime: Date.now(),
-            uptime: 0,
-            status: 'Connecting...',
-            botConfig,
-            proxyConfig,
-            ipAddress
-        };
-        
-        activeBots.set(botId, botData);
-        botChatHistory.set(botId, chatHistory);
-        antiAFKStatus.set(botId, false);
-        
-        // Add IP info to chat history
-        chatHistory.push({ 
-            type: 'status', 
-            message: `Connection IP: ${ipAddress} ${proxyConfig ? `(via proxy ${proxyConfig.host}:${proxyConfig.port})` : '(direct connection)'}`, 
-            timestamp: Date.now() 
-        });
-
-        // Update uptime every second
-        botData.uptimeInterval = setInterval(() => {
-            botData.uptime = Math.floor((Date.now() - botData.startTime) / 1000);
-        }, 1000);
-
-        // Setup bot events
-        setupBotEvents(bot, botData, chatHistory, botId, botConfig, proxyConfig);
-
-        res.json({ success: true, botId });
+      switch (action) {
+        case 'jump':
+          bot.instance.setControlState('jump', true);
+          setTimeout(() => bot.instance?.setControlState('jump', false), 100);
+          break;
+        case 'look':
+          bot.instance.look(Math.random() * Math.PI * 2, (Math.random() - 0.5) * Math.PI);
+          break;
+        case 'forward':
+          bot.instance.setControlState('forward', true);
+          setTimeout(() => bot.instance?.setControlState('forward', false), 200);
+          break;
+        case 'sneak':
+          bot.instance.setControlState('sneak', true);
+          setTimeout(() => bot.instance?.setControlState('sneak', false), 300);
+          break;
+        case 'sprint':
+          bot.instance.setControlState('sprint', true);
+          setTimeout(() => bot.instance?.setControlState('sprint', false), 200);
+          break;
+        case 'swing':
+          if (Math.random() > 0.3) bot.instance.swingArm();
+          break;
+      }
     } catch (err) {
-        console.error('Bot creation error:', err);
-        res.json({ success: false, message: err.message });
+      // Ignore errors
     }
-});
-
-// Get bot session details
-app.get('/api/bot/:id', isAuthenticated, (req, res) => {
-    const botId = req.params.id;
-    const botData = activeBots.get(botId);
-    const chatHistory = botChatHistory.get(botId) || [];
-    const antiAFK = antiAFKStatus.get(botId) || false;
     
-    if (botData) {
-        res.json({
-            success: true,
-            username: botData.username,
-            status: botData.status,
-            uptime: botData.uptime,
-            chatHistory,
-            antiAFK
+    actionIndex++;
+  }, 2000);
+}
+
+function addChatMessage(botId, text, type = 'chat') {
+  const bot = bots.get(botId);
+  if (!bot) return;
+  
+  bot.chatHistory.push({
+    text,
+    type,
+    timestamp: Date.now()
+  });
+  
+  if (bot.chatHistory.length > 50) {
+    bot.chatHistory.shift();
+  }
+}
+
+// Persistence / Logging System
+function savePersistence() {
+  try {
+    const data = {
+      timestamp: new Date().toISOString(),
+      proxies: proxies.map(p => ({
+        host: p.host,
+        port: p.port,
+        username: p.username,
+        password: p.password,
+        status: 'unchecked'
+      })),
+      bots: Array.from(bots.values()).map(bot => ({
+        username: bot.username,
+        host: bot.host,
+        port: bot.port,
+        version: bot.version,
+        useProxy: bot.useProxy,
+        proxyIndex: bot.proxyIndex,
+        loginCommand: bot.loginCommand,
+        antiAFK: bot.antiAFK
+      }))
+    };
+    
+    fs.writeFileSync(PERSISTENCE_FILE, JSON.stringify(data, null, 2));
+    console.log(`[LOG] Saved state: ${data.bots.length} bots, ${data.proxies.length} proxies`);
+  } catch (err) {
+    console.error('[ERROR] Failed to save persistence:', err);
+  }
+}
+
+function loadPersistence() {
+  if (!fs.existsSync(PERSISTENCE_FILE)) {
+    console.log('[LOG] No previous session found. Starting fresh.');
+    return;
+  }
+  
+  try {
+    const data = JSON.parse(fs.readFileSync(PERSISTENCE_FILE, 'utf8'));
+    console.log(`[LOG] Loading previous session from ${data.timestamp}`);
+    
+    // Restore proxies
+    if (data.proxies && data.proxies.length > 0) {
+      data.proxies.forEach(proxy => {
+        proxies.push(proxy);
+        console.log(`[LOG] Restored proxy: ${proxy.host}:${proxy.port}`);
+      });
+      
+      // Check all proxies after restore
+      proxies.forEach((_, index) => checkProxyStatus(index));
+      console.log(`[LOG] Checking ${proxies.length} restored proxies...`);
+    }
+    
+    // Restore bots after a delay
+    if (data.bots && data.bots.length > 0) {
+      setTimeout(() => {
+        console.log(`[LOG] Restoring ${data.bots.length} bots...`);
+        data.bots.forEach(botData => {
+          const botId = botIdCounter++;
+          const botConfig = {
+            id: botId,
+            ...botData,
+            status: 'Connecting...',
+            chatHistory: [{ 
+              text: '🔄 Restored from previous session - Reconnecting...', 
+              type: 'success', 
+              timestamp: Date.now() 
+            }],
+            startTime: Date.now(),
+            reconnecting: false,
+            loginCommandExecuted: false
+          };
+          
+          bots.set(botId, botConfig);
+          console.log(`[LOG] Restoring bot: ${botData.username} -> ${botData.host}:${botData.port}`);
+          createBot(botId);
         });
+        console.log(`[LOG] All bots restored and reconnecting...`);
+      }, 2000);
     } else {
-        res.json({ success: false, message: 'Bot not found' });
+      console.log('[LOG] No bots to restore.');
     }
+  } catch (err) {
+    console.error('[ERROR] Failed to load persistence:', err);
+  }
+}
+
+setInterval(savePersistence, 30000);
+setInterval(() => {
+  proxies.forEach((_, index) => checkProxyStatus(index));
+}, 60000);
+
+// Global error handlers to prevent ANY crashes
+process.on('uncaughtException', (err) => {
+  console.error('[CRITICAL ERROR] Uncaught Exception:', err.message);
+  console.error('Stack:', err.stack);
+  // Don't exit, keep server running
 });
 
-// Send chat message
-app.post('/api/bot/:id/chat', isAuthenticated, (req, res) => {
-    const botId = req.params.id;
-    const { message } = req.body;
-    const botData = activeBots.get(botId);
-    
-    if (botData && botData.bot) {
-        try {
-            botData.bot.chat(message);
-            res.json({ success: true });
-        } catch (err) {
-            res.json({ success: false, message: err.message });
-        }
-    } else {
-        res.json({ success: false, message: 'Bot not found' });
-    }
+process.on('unhandledRejection', (reason, promise) => {
+  console.error('[CRITICAL ERROR] Unhandled Rejection at:', promise);
+  console.error('Reason:', reason);
+  // Don't exit, keep server running
 });
 
-// Toggle anti-AFK
-app.post('/api/bot/:id/antiafk', isAuthenticated, (req, res) => {
-    const botId = req.params.id;
-    const { enabled } = req.body;
-    const botData = activeBots.get(botId);
-    
-    if (botData) {
-        antiAFKStatus.set(botId, enabled);
-        if (botData.toggleAntiAFK) {
-            botData.toggleAntiAFK(enabled);
-        }
-        res.json({ success: true, enabled });
-    } else {
-        res.json({ success: false, message: 'Bot not found' });
-    }
-});
-
-// Stop bot
-app.delete('/api/bot/:id', isAuthenticated, (req, res) => {
-    const botId = req.params.id;
-    const botData = activeBots.get(botId);
-    
-    if (botData) {
-        if (botData.bot) {
-            try {
-                botData.bot.end();
-            } catch (err) {
-                console.error('Error ending bot:', err);
-            }
-        }
-        if (botData.uptimeInterval) {
-            clearInterval(botData.uptimeInterval);
-        }
-        if (botData.reconnectTimer) {
-            clearTimeout(botData.reconnectTimer);
-        }
-        activeBots.delete(botId);
-        botChatHistory.delete(botId);
-        antiAFKStatus.delete(botId);
-        console.log(`Bot ${botId} stopped and deleted`);
-        res.json({ success: true });
-    } else {
-        res.json({ success: false, message: 'Bot not found' });
-    }
-});
-
-// Serve HTML pages
-app.get('/', (req, res) => {
-    if (req.session.authenticated) {
-        res.sendFile(path.join(__dirname, 'public', 'index.html'));
-    } else {
-        res.redirect('/login.html');
-    }
-});
-
-app.get('/session.html', isAuthenticated, (req, res) => {
-    res.sendFile(path.join(__dirname, 'public', 'session.html'));
-});
-
-app.listen(PORT, () => {
-    console.log(`Minecraft Bot Manager running on http://localhost:${PORT}`);
-    console.log(`Default login password: ${LOGIN_PASSWORD}`);
+app.listen(PORT, '0.0.0.0', () => {
+  console.log('='.repeat(50));
+  console.log(`[SERVER] Minecraft Bot Manager starting...`);
+  console.log(`[SERVER] Running on http://localhost:${PORT}`);
+  console.log(`[SERVER] Login password: ${PASSWORD}`);
+  console.log('='.repeat(50));
+  loadPersistence();
+}).on('error', (err) => {
+  if (err.code === 'EADDRINUSE') {
+    console.error(`[ERROR] Port ${PORT} is already in use`);
+    process.exit(1);
+  }
 });

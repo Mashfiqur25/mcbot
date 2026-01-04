@@ -3,108 +3,145 @@ const urlParams = new URLSearchParams(window.location.search);
 const botId = urlParams.get('id');
 
 if (!botId) {
-    window.location.href = '/';
+    window.location.href = '/index.html';
 }
 
-// Logout functionality
+let lastChatHash = '';
+let saveCommandTimeout = null;
+
+// Check authentication
+async function checkAuth() {
+    try {
+        const response = await fetch('/api/check-auth?' + new Date().getTime());
+        const data = await response.json();
+        if (!data.authenticated) {
+            window.location.href = '/login.html';
+        }
+    } catch (err) {
+        window.location.href = '/login.html';
+    }
+}
+
+checkAuth();
+
+// Logout
 document.getElementById('logoutBtn').addEventListener('click', async () => {
-    await fetch('/api/logout', { method: 'POST' });
+    await fetch('/api/logout?' + new Date().getTime(), { method: 'POST' });
+    document.cookie = 'auth_token=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/;';
     window.location.href = '/login.html';
 });
 
-// Load bot session details
-async function loadBotDetails() {
+// Load Bot Data
+async function loadBotData() {
     try {
-        const response = await fetch(`/api/bot/${botId}`);
-        const data = await response.json();
+        const response = await fetch(`/api/bot/${botId}?` + new Date().getTime());
         
-        if (!data.success) {
-            window.location.href = '/';
+        if (!response.ok) {
+            window.location.href = '/index.html';
             return;
         }
         
-        // Update bot info
-        document.getElementById('botUsername').textContent = data.username;
-        document.getElementById('botUptime').textContent = `Uptime: ${formatUptime(data.uptime)}`;
+        const bot = await response.json();
         
-        // Update status with styling
-        const statusElement = document.getElementById('botStatus');
-        statusElement.textContent = data.status;
-        statusElement.className = 'bot-status';
+        // Update header info
+        document.getElementById('bot-username').textContent = bot.username;
+        document.getElementById('bot-ip').textContent = 'IP: Loading...';
+        document.getElementById('bot-server').textContent = `${bot.host}:${bot.port}`;
         
-        if (data.status.toLowerCase().includes('connected')) {
-            statusElement.classList.add('status-connected');
-        } else if (data.status.toLowerCase().includes('disconnected')) {
-            statusElement.classList.add('status-disconnected');
-        } else if (data.status.toLowerCase().includes('reconnect')) {
-            statusElement.classList.add('status-reconnecting');
+        const connectionIcon = document.getElementById('connection-icon');
+        const connectionText = document.getElementById('bot-connection');
+        if (bot.connectionType === 'proxy') {
+            connectionIcon.textContent = '🔒';
+            connectionText.textContent = `Proxy: ${bot.proxyInfo}`;
         } else {
-            statusElement.classList.add('status-error');
+            connectionIcon.textContent = '🌐';
+            connectionText.textContent = 'Direct Connection';
         }
         
-        // Update chat history
-        const chatDisplay = document.getElementById('chatDisplay');
-        if (data.chatHistory && data.chatHistory.length > 0) {
-            chatDisplay.innerHTML = data.chatHistory.map(msg => {
-                const timestamp = new Date(msg.timestamp).toLocaleTimeString();
-                if (msg.type === 'status') {
-                    return `<div class="chat-status"><span class="chat-timestamp">${timestamp}</span>${escapeHtml(msg.message)}</div>`;
-                } else {
-                    return `<div class="chat-message"><span class="chat-timestamp">${timestamp}</span>${escapeHtml(msg.message)}</div>`;
-                }
-            }).join('');
-            
-            // Auto scroll to bottom
-            chatDisplay.scrollTop = chatDisplay.scrollHeight;
+        // Update uptime
+        const uptime = formatUptime(bot.uptime);
+        document.getElementById('bot-uptime').textContent = uptime;
+        
+        // Update status
+        const statusBox = document.getElementById('status-box');
+        const statusText = document.getElementById('bot-status');
+        statusText.textContent = bot.status;
+        
+        // Set status color
+        statusBox.className = 'status-box';
+        if (bot.status.includes('✓') || bot.status.includes('Ready')) {
+            statusBox.classList.add('success');
+        } else if (bot.status.includes('✗') || bot.status.includes('Kicked')) {
+            statusBox.classList.add('error');
+        } else if (bot.status.includes('⟳') || bot.status.includes('Reconnecting')) {
+            statusBox.classList.add('warning');
         } else {
-            chatDisplay.innerHTML = '<p class="text-muted">Waiting for messages...</p>';
+            statusBox.classList.add('warning');
         }
         
-        // Update anti-AFK status
-        const antiAfkToggle = document.getElementById('antiAfkToggle');
-        const antiAfkStatus = document.getElementById('antiAfkStatus');
-        antiAfkToggle.checked = data.antiAFK;
-        antiAfkStatus.textContent = data.antiAFK ? 'Enabled' : 'Disabled';
-        antiAfkStatus.style.color = data.antiAFK ? '#28a745' : '#6c757d';
+        // Update chat (only if content changed)
+        const chatHash = JSON.stringify(bot.chatHistory);
+        if (chatHash !== lastChatHash) {
+            lastChatHash = chatHash;
+            updateChat(bot.chatHistory);
+        }
+        
+        // Update anti-AFK toggle
+        const antiafkToggle = document.getElementById('antiafk-toggle');
+        const antiafkStatus = document.getElementById('antiafk-status');
+        antiafkToggle.checked = bot.antiAFK;
+        antiafkStatus.textContent = bot.antiAFK ? 'Enabled' : 'Disabled';
+        antiafkStatus.style.color = bot.antiAFK ? '#28a745' : '#dc3545';
+        
+        // Update login command
+        const loginCommandInput = document.getElementById('login-command');
+        if (loginCommandInput.value !== bot.loginCommand) {
+            loginCommandInput.value = bot.loginCommand;
+        }
         
     } catch (err) {
-        console.error('Failed to load bot details:', err);
+        console.error('Error loading bot data:', err);
     }
 }
 
-// Format uptime
-function formatUptime(seconds) {
-    const hours = Math.floor(seconds / 3600);
-    const minutes = Math.floor((seconds % 3600) / 60);
-    const secs = seconds % 60;
+function updateChat(chatHistory) {
+    const chatDisplay = document.getElementById('chat-display');
     
-    if (hours > 0) {
-        return `${hours}h ${minutes}m ${secs}s`;
-    } else if (minutes > 0) {
-        return `${minutes}m ${secs}s`;
-    } else {
-        return `${secs}s`;
-    }
+    chatDisplay.innerHTML = chatHistory.map(msg => {
+        const time = new Date(msg.timestamp).toLocaleTimeString();
+        return `
+            <div class="chat-message ${msg.type}">
+                ${msg.text}
+                <span class="chat-timestamp">${time}</span>
+            </div>
+        `;
+    }).join('');
+    
+    // Auto-scroll to bottom
+    chatDisplay.scrollTop = chatDisplay.scrollHeight;
 }
 
-// Escape HTML to prevent XSS
-function escapeHtml(text) {
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
+function formatUptime(ms) {
+    const seconds = Math.floor(ms / 1000);
+    const minutes = Math.floor(seconds / 60);
+    const hours = Math.floor(minutes / 60);
+    const days = Math.floor(hours / 24);
+    
+    if (days > 0) return `${days}d ${hours % 24}h ${minutes % 60}m`;
+    if (hours > 0) return `${hours}h ${minutes % 60}m`;
+    if (minutes > 0) return `${minutes}m ${seconds % 60}s`;
+    return `${seconds}s`;
 }
 
-// Send chat message
+// Send Chat Message
 document.getElementById('chatForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     
-    const chatInput = document.getElementById('chatInput');
-    const message = chatInput.value.trim();
-    
-    if (!message) return;
+    const message = document.getElementById('chat-message').value;
+    const errorDiv = document.getElementById('chat-error');
     
     try {
-        const response = await fetch(`/api/bot/${botId}/chat`, {
+        const response = await fetch(`/api/bot/${botId}/chat?` + new Date().getTime(), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ message })
@@ -113,77 +150,78 @@ document.getElementById('chatForm').addEventListener('submit', async (e) => {
         const data = await response.json();
         
         if (data.success) {
-            chatInput.value = '';
-            loadBotDetails(); // Refresh to show sent message
+            document.getElementById('chat-message').value = '';
+            errorDiv.style.display = 'none';
+            loadBotData();
         } else {
-            alert(`Failed to send message: ${data.message}`);
+            errorDiv.textContent = data.error || 'Failed to send message';
+            errorDiv.style.display = 'block';
         }
     } catch (err) {
-        alert(`Error: ${err.message}`);
+        errorDiv.textContent = err.message;
+        errorDiv.style.display = 'block';
     }
 });
 
-// Toggle anti-AFK
-document.getElementById('antiAfkToggle').addEventListener('change', async (e) => {
-    const enabled = e.target.checked;
-    const antiAfkStatus = document.getElementById('antiAfkStatus');
-    
+// Toggle Anti-AFK
+document.getElementById('antiafk-toggle').addEventListener('change', async (e) => {
     try {
-        const response = await fetch(`/api/bot/${botId}/antiafk`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ enabled })
+        const response = await fetch(`/api/bot/${botId}/antiafk?` + new Date().getTime(), {
+            method: 'POST'
         });
         
         const data = await response.json();
         
         if (data.success) {
-            antiAfkStatus.textContent = enabled ? 'Enabled' : 'Disabled';
-            antiAfkStatus.style.color = enabled ? '#28a745' : '#6c757d';
-        } else {
-            alert(`Failed to toggle anti-AFK: ${data.message}`);
-            e.target.checked = !enabled;
+            const statusSpan = document.getElementById('antiafk-status');
+            statusSpan.textContent = data.enabled ? 'Enabled' : 'Disabled';
+            statusSpan.style.color = data.enabled ? '#28a745' : '#dc3545';
         }
     } catch (err) {
-        alert(`Error: ${err.message}`);
-        e.target.checked = !enabled;
+        alert('Error toggling anti-AFK: ' + err.message);
     }
 });
 
-// Delete bot
-document.getElementById('deleteBotBtn').addEventListener('click', async () => {
-    if (!confirm('Are you sure you want to stop and delete this bot?')) {
+// Login Command Auto-save
+document.getElementById('login-command').addEventListener('input', () => {
+    if (saveCommandTimeout) clearTimeout(saveCommandTimeout);
+    
+    saveCommandTimeout = setTimeout(async () => {
+        const command = document.getElementById('login-command').value;
+        
+        try {
+            await fetch(`/api/bot/${botId}/logincommand?` + new Date().getTime(), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ command })
+            });
+        } catch (err) {
+            console.error('Error saving login command:', err);
+        }
+    }, 1000);
+});
+
+// Delete Bot
+document.getElementById('deleteBot').addEventListener('click', async () => {
+    if (!confirm('Are you sure you want to stop and delete this bot? This action cannot be undone.')) {
         return;
     }
     
     try {
-        const response = await fetch(`/api/bot/${botId}`, {
+        const response = await fetch(`/api/bot/${botId}?` + new Date().getTime(), {
             method: 'DELETE'
         });
         
         const data = await response.json();
         
         if (data.success) {
-            alert('Bot stopped and deleted successfully');
-            window.location.href = '/';
-        } else {
-            alert(`Failed to delete bot: ${data.message}`);
+            window.location.href = '/index.html';
         }
     } catch (err) {
-        alert(`Error: ${err.message}`);
+        alert('Error deleting bot: ' + err.message);
     }
 });
 
-// Handle Enter key in textarea (Shift+Enter for new line, Enter to send)
-document.getElementById('chatInput').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-        e.preventDefault();
-        document.getElementById('chatForm').dispatchEvent(new Event('submit'));
-    }
-});
-
-// Initial load
-loadBotDetails();
-
-// Refresh bot details every 2 seconds
-setInterval(loadBotDetails, 2000);
+// Initial load and auto-refresh
+loadBotData();
+setInterval(loadBotData, 3000);

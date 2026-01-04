@@ -4,81 +4,65 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Login - Minecraft Bot Manager</title>
-    <link rel="stylesheet" href="styles.css">
+    <link rel="stylesheet" href="/styles.css">
 </head>
-<body class="login-page">
+<body>
     <div class="login-container">
-        <div class="login-box">
+        <div class="login-card">
             <div class="login-header">
-                <div class="minecraft-icon">⛏️</div>
-                <h1>Minecraft Bot Manager</h1>
+                <h1>⛏️ Minecraft Bot Manager</h1>
                 <p>Enter password to continue</p>
             </div>
-            
-            <form id="loginForm" class="login-form">
+            <form id="loginForm">
                 <div class="form-group">
-                    <input 
-                        type="password" 
-                        id="password" 
-                        name="password" 
-                        placeholder="Enter password"
-                        class="form-input"
-                        required
-                        autocomplete="current-password"
-                    >
+                    <input type="password" id="password" placeholder="Password" required autocomplete="current-password">
                 </div>
-                
-                <div id="errorMessage" class="error-message" style="display: none;"></div>
-                
-                <button type="submit" class="btn btn-primary btn-block">
-                    Login
-                </button>
+                <button type="submit" class="btn-primary">Login</button>
+                <div id="error-message" class="error-message" style="display: none;"></div>
             </form>
-            
-            <div class="login-footer">
-                <p class="text-muted">Default password: admin123</p>
-            </div>
         </div>
     </div>
 
     <script>
+        // DO NOT check auth on login page - let server handle redirects
+        
         document.getElementById('loginForm').addEventListener('submit', async (e) => {
             e.preventDefault();
             
             const password = document.getElementById('password').value;
-            const errorMessage = document.getElementById('errorMessage');
+            const errorDiv = document.getElementById('error-message');
+            const submitBtn = e.target.querySelector('button[type="submit"]');
+            
+            submitBtn.textContent = 'Logging in...';
+            submitBtn.disabled = true;
             
             try {
                 const response = await fetch('/api/login', {
                     method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json'
-                    },
+                    headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ password })
                 });
                 
                 const data = await response.json();
                 
                 if (data.success) {
-                    window.location.href = '/';
+                    // Set cookie
+                    document.cookie = `auth_token=${data.token}; path=/; max-age=86400`;
+                    // Redirect to homepage
+                    window.location.href = '/index.html';
                 } else {
-                    errorMessage.textContent = data.message || 'Incorrect password';
-                    errorMessage.style.display = 'block';
+                    errorDiv.textContent = data.error || 'Invalid password';
+                    errorDiv.style.display = 'block';
+                    submitBtn.textContent = 'Login';
+                    submitBtn.disabled = false;
                 }
             } catch (err) {
-                errorMessage.textContent = 'An error occurred. Please try again.';
-                errorMessage.style.display = 'block';
+                errorDiv.textContent = 'Connection error: ' + err.message;
+                errorDiv.style.display = 'block';
+                submitBtn.textContent = 'Login';
+                submitBtn.disabled = false;
             }
         });
-
-        // Check if already authenticated
-        fetch('/api/check-auth')
-            .then(res => res.json())
-            .then(data => {
-                if (data.authenticated) {
-                    window.location.href = '/';
-                }
-            });
     </script>
 </body>
 </html>

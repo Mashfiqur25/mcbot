@@ -1,19 +1,23 @@
 {
   "name": "minecraft-bot-manager",
   "version": "1.0.0",
-  "description": "Web application to manage Minecraft bots",
+  "description": "Professional Minecraft bot management system with proxy support",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"
   },
+  "keywords": [
+    "minecraft",
+    "bot",
+    "mineflayer",
+    "proxy"
+  ],
+  "author": "",
+  "license": "MIT",
   "dependencies": {
     "express": "^4.18.2",
-    "express-session": "^1.17.3",
     "body-parser": "^1.20.2",
     "mineflayer": "^4.11.1",
     "socks": "^2.7.1"
-  },
-  "engines": {
-    "node": ">=16.0.0"
   }
 }

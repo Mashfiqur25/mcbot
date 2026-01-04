@@ -4,129 +4,92 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Minecraft Bot Manager</title>
-    <link rel="stylesheet" href="styles.css">
+    <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-    <nav class="navbar">
-        <div class="container">
-            <div class="navbar-brand">
-                <span class="navbar-icon">⛏️</span>
-                <span class="navbar-title">Minecraft Bot Manager</span>
-            </div>
-            <button id="logoutBtn" class="btn btn-secondary">Logout</button>
-        </div>
-    </nav>
+    <div class="container">
+        <header>
+            <h1>⛏️ Minecraft Bot Manager</h1>
+            <button id="logoutBtn" class="btn-secondary">Logout</button>
+        </header>
 
-    <div class="container main-content">
         <div class="grid">
-            <!-- Create Bot Section -->
+            <!-- Bot Creation Card -->
             <div class="card">
-                <div class="card-header">
-                    <h2>Create New Bot</h2>
-                </div>
-                <div class="card-body">
-                    <form id="createBotForm">
-                        <div class="form-group">
-                            <label for="username">Username</label>
-                            <input type="text" id="username" name="username" class="form-input" placeholder="Bot_Player" required>
-                        </div>
-
-                        <div class="form-group">
-                            <label for="host">Server Address</label>
-                            <input type="text" id="host" name="host" class="form-input" placeholder="play.example.com" required>
-                        </div>
-
-                        <div class="form-row">
-                            <div class="form-group">
-                                <label for="port">Port</label>
-                                <input type="number" id="port" name="port" class="form-input" value="25565" required>
-                            </div>
-
-                            <div class="form-group">
-                                <label for="version">Version</label>
-                                <input type="text" id="version" name="version" class="form-input" placeholder="1.20.1" required>
-                            </div>
-                        </div>
-
-                        <div class="form-group">
-                            <label class="checkbox-label">
-                                <input type="checkbox" id="useProxy" name="useProxy">
-                                <span>Use Proxy</span>
-                            </label>
-                        </div>
-
-                        <div id="proxySection" style="display: none;">
-                            <div class="form-group">
-                                <label for="proxySelect">Select Proxy</label>
-                                <select id="proxySelect" class="form-input">
-                                    <option value="">No proxies available</option>
-                                </select>
-                            </div>
-                        </div>
-
-                        <button type="submit" class="btn btn-primary btn-block">Create Bot</button>
-                    </form>
-
-                    <div id="createBotMessage" class="alert" style="display: none; margin-top: 15px;"></div>
+                <h2>Create New Bot</h2>
+                <div id="createBotForm">
+                    <div class="form-group">
+                        <label>Username</label>
+                        <input type="text" id="bot-username" required>
+                    </div>
+                    <div class="form-group">
+                        <label>Server Address</label>
+                        <input type="text" id="bot-host" required>
+                    </div>
+                    <div class="form-group">
+                        <label>Port</label>
+                        <input type="number" id="bot-port" value="25565" required>
+                    </div>
+                    <div class="form-group">
+                        <label>Minecraft Version</label>
+                        <input type="text" id="bot-version" placeholder="1.20.1" required>
+                    </div>
+                    <div class="form-group">
+                        <label>Login Command (optional)</label>
+                        <input type="text" id="bot-login-command" placeholder="/login password123">
+                    </div>
+                    <div class="form-group">
+                        <label>
+                            <input type="checkbox" id="bot-use-proxy">
+                            Use Proxy
+                        </label>
+                    </div>
+                    <div class="form-group" id="proxy-selector" style="display: none;">
+                        <label>Select Proxy</label>
+                        <select id="bot-proxy"></select>
+                    </div>
+                    <button type="button" id="createBotBtn" class="btn-primary">Create Bot</button>
                 </div>
             </div>
 
-            <!-- Proxy Management Section -->
+            <!-- Proxy Management Card -->
             <div class="card">
-                <div class="card-header">
-                    <h2>Proxy Management</h2>
-                </div>
-                <div class="card-body">
-                    <form id="addProxyForm">
-                        <div class="form-group">
-                            <label for="proxyHost">Proxy Host</label>
-                            <input type="text" id="proxyHost" name="proxyHost" class="form-input" placeholder="proxy.example.com" required>
-                        </div>
-
-                        <div class="form-group">
-                            <label for="proxyPort">Proxy Port</label>
-                            <input type="number" id="proxyPort" name="proxyPort" class="form-input" placeholder="1080" required>
-                        </div>
-
-                        <div class="form-group">
-                            <label for="proxyUsername">Username (optional)</label>
-                            <input type="text" id="proxyUsername" name="proxyUsername" class="form-input" placeholder="username">
-                        </div>
-
-                        <div class="form-group">
-                            <label for="proxyPassword">Password (optional)</label>
-                            <input type="password" id="proxyPassword" name="proxyPassword" class="form-input" placeholder="password">
-                        </div>
-
-                        <button type="submit" class="btn btn-success btn-block">Add Proxy</button>
-                    </form>
-
-                    <div id="proxyList" class="proxy-list">
-                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
-                            <h3 style="margin: 0; font-size: 16px;">Active Proxies</h3>
-                            <button id="checkAllProxiesBtn" class="btn btn-secondary" style="padding: 6px 12px; font-size: 13px;">Check All</button>
-                        </div>
-                        <div id="proxyListContent">
-                            <p class="text-muted">No proxies added yet</p>
-                        </div>
+                <h2>Proxy Management</h2>
+                <div id="addProxyForm">
+                    <div class="form-group">
+                        <label>Host</label>
+                        <input type="text" id="proxy-host" required>
                     </div>
+                    <div class="form-group">
+                        <label>Port</label>
+                        <input type="number" id="proxy-port" required>
+                    </div>
+                    <div class="form-group">
+                        <label>Username (optional)</label>
+                        <input type="text" id="proxy-username">
+                    </div>
+                    <div class="form-group">
+                        <label>Password (optional)</label>
+                        <input type="password" id="proxy-password">
+                    </div>
+                    <button type="button" id="addProxyBtn" class="btn-primary">Add Proxy</button>
                 </div>
+                
+                <div class="proxy-controls">
+                    <button id="checkAllProxies" class="btn-secondary">Check All</button>
+                </div>
+                
+                <div id="proxy-list" class="proxy-list"></div>
             </div>
         </div>
 
-        <!-- Active Sessions Section -->
-        <div class="card" style="margin-top: 30px;">
-            <div class="card-header">
-                <h2>Active Sessions</h2>
-            </div>
-            <div class="card-body">
-                <div id="activeSessions" class="sessions-grid">
-                    <p class="text-muted">No active sessions</p>
-                </div>
-            </div>
+        <!-- Active Sessions -->
+        <div class="card">
+            <h2>Active Sessions</h2>
+            <div id="sessions-grid" class="sessions-grid"></div>
         </div>
     </div>
 
-    <script src="index.js"></script>
+    <script src="/index.js"></script>
 </body>
 </html>
