@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Login - Minecraft Bot Manager</title>
+    <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+    <div class="login-container">
+        <div class="login-card">
+            <div class="login-header">
+                <h1>⛏️ Minecraft Bot Manager</h1>
+                <p>Enter password to continue</p>
+            </div>
+            <form id="loginForm">
+                <div class="form-group">
+                    <input type="password" id="password" placeholder="Password" required autocomplete="current-password">
+                </div>
+                <button type="submit" class="btn-primary">Login</button>
+                <div id="error-message" class="error-message" style="display: none;"></div>
+            </form>
+        </div>
+    </div>
+
+    <script>
+        // DO NOT check auth on login page - let server handle redirects
+        
+        document.getElementById('loginForm').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            
+            const password = document.getElementById('password').value;
+            const errorDiv = document.getElementById('error-message');
+            const submitBtn = e.target.querySelector('button[type="submit"]');
+            
+            submitBtn.textContent = 'Logging in...';
+            submitBtn.disabled = true;
+            
+            try {
+                const response = await fetch('/api/login', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ password })
+                });
+                
+                const data = await response.json();
+                
+                if (data.success) {
+                    // Set cookie
+                    document.cookie = `auth_token=${data.token}; path=/; max-age=86400`;
+                    // Redirect to homepage
+                    window.location.href = '/index.html';
+                } else {
+                    errorDiv.textContent = data.error || 'Invalid password';
+                    errorDiv.style.display = 'block';
+                    submitBtn.textContent = 'Login';
+                    submitBtn.disabled = false;
+                }
+            } catch (err) {
+                errorDiv.textContent = 'Connection error: ' + err.message;
+                errorDiv.style.display = 'block';
+                submitBtn.textContent = 'Login';
+                submitBtn.disabled = false;
+            }
+        });
+    </script>
+</body>
+</html>

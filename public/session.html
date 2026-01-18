@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Bot Session - Minecraft Bot Manager</title>
+    <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+    <div class="container">
+        <header>
+            <div>
+                <a href="/index.html" class="back-link">← Back to Home</a>
+                <h1 id="bot-username">Bot Session</h1>
+            </div>
+            <button id="logoutBtn" class="btn-secondary">Logout</button>
+        </header>
+
+        <div class="bot-info">
+            <div class="bot-info-item">
+                <span class="icon">🌐</span>
+                <span id="bot-ip">Loading...</span>
+            </div>
+            <div class="bot-info-item">
+                <span class="icon">📍</span>
+                <span id="bot-server">Loading...</span>
+            </div>
+            <div class="bot-info-item">
+                <span class="icon" id="connection-icon">🌐</span>
+                <span id="bot-connection">Loading...</span>
+            </div>
+            <div class="bot-info-item">
+                <span class="icon">⏱</span>
+                <span id="bot-uptime">0s</span>
+            </div>
+        </div>
+
+        <div class="status-box" id="status-box">
+            <span id="bot-status">Connecting...</span>
+        </div>
+
+        <div class="grid">
+            <!-- Chat Display -->
+            <div class="card">
+                <h2>Chat</h2>
+                <div id="chat-display" class="chat-display"></div>
+            </div>
+
+            <!-- Control Panel -->
+            <div class="card">
+                <h2>Control Panel</h2>
+                
+                <!-- Send Message -->
+                <div class="control-section">
+                    <h3>Send Message</h3>
+                    <form id="chatForm">
+                        <div class="form-group">
+                            <textarea id="chat-message" rows="3" placeholder="Type message..."></textarea>
+                        </div>
+                        <button type="submit" class="btn-primary">Send</button>
+                        <div id="chat-error" class="error-message" style="display: none;"></div>
+                    </form>
+                </div>
+
+                <!-- Anti-AFK -->
+                <div class="control-section">
+                    <h3>Anti-AFK System</h3>
+                    <div class="toggle-container">
+                        <label class="toggle">
+                            <input type="checkbox" id="antiafk-toggle" checked>
+                            <span class="toggle-slider"></span>
+                        </label>
+                        <span id="antiafk-status">Enabled</span>
+                    </div>
+                </div>
+
+                <!-- Login Command -->
+                <div class="control-section">
+                    <h3>Login Command</h3>
+                    <div class="form-group">
+                        <input type="text" id="login-command" placeholder="/login password123">
+                    </div>
+                    <p class="help-text">Executes 1 second after login. Auto-saves.</p>
+                </div>
+
+                <!-- Delete Bot -->
+                <div class="control-section">
+                    <button id="deleteBot" class="btn-danger">Stop & Delete Bot</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="/session.js"></script>
+</body>
+</html>
