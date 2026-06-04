@@ -74,6 +74,36 @@
                     </div>
                 </div>
 
+                <!-- Auto Mining -->
+                <div class="control-section">
+                    <h3>Auto Mining</h3>
+                    <div class="toggle-container">
+                        <label class="toggle">
+                            <input type="checkbox" id="automining-toggle">
+                            <span class="toggle-slider"></span>
+                        </label>
+                        <span id="automining-status">Disabled</span>
+                    </div>
+                    <p class="help-text">Keeps left-click pressed (hold to mine)</p>
+                </div>
+
+                <!-- Auto Attack -->
+                <div class="control-section">
+                    <h3>Auto Attack</h3>
+                    <div class="toggle-container">
+                        <label class="toggle">
+                            <input type="checkbox" id="autoattack-toggle">
+                            <span class="toggle-slider"></span>
+                        </label>
+                        <span id="autoattack-status">Disabled</span>
+                    </div>
+                    <div class="form-group" style="margin-top: 15px;">
+                        <label>Attack Interval (seconds)</label>
+                        <input type="number" id="attack-interval" min="0.1" max="10" step="0.1" value="1" style="width: 100%;">
+                    </div>
+                    <p class="help-text">Attacks nearby entities every X seconds</p>
+                </div>
+
                 <!-- Login Command -->
                 <div class="control-section">
                     <h3>Login Command</h3>

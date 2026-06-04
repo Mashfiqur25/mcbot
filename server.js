@@ -1,15 +1,31 @@
+// Load environment variables from .env file
+require('dotenv').config();
+
 const express = require('express');
 const bodyParser = require('body-parser');
 const mineflayer = require('mineflayer');
 const { SocksClient } = require('socks');
 const crypto = require('crypto');
-const fs = require('fs');
 const path = require('path');
+const mysql = require('mysql2/promise');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 const PASSWORD = 'admin123';
-const PERSISTENCE_FILE = 'bot_persistence.json';
+
+// MySQL Database Configuration
+const DB_CONFIG = {
+  host: process.env.DB_HOST || 'localhost',
+  port: parseInt(process.env.DB_PORT) || 3306,
+  user: process.env.DB_USER || 'root',
+  password: process.env.DB_PASSWORD || '',
+  database: process.env.DB_NAME || 'minecraft_bot_manager',
+  waitForConnections: true,
+  connectionLimit: 10,
+  queueLimit: 0
+};
+
+let dbPool;
 
 // In-memory storage
 const authTokens = new Set();
@@ -17,11 +33,75 @@ const bots = new Map();
 const proxies = [];
 let botIdCounter = 1;
 
+// Initialize Database Connection
+async function initDatabase() {
+  try {
+    const connection = await mysql.createConnection({
+      host: DB_CONFIG.host,
+      port: DB_CONFIG.port,
+      user: DB_CONFIG.user,
+      password: DB_CONFIG.password
+    });
+    
+    await connection.query(`CREATE DATABASE IF NOT EXISTS ${DB_CONFIG.database}`);
+    await connection.end();
+    
+    dbPool = mysql.createPool(DB_CONFIG);
+    await createTables();
+    
+    console.log('[DATABASE] Connected to MySQL successfully');
+    console.log(`[DATABASE] Using database: ${DB_CONFIG.database}`);
+    console.log(`[DATABASE] Host: ${DB_CONFIG.host}:${DB_CONFIG.port}`);
+  } catch (err) {
+    console.error('[DATABASE ERROR] Failed to connect to MySQL:', err.message);
+    console.error('[DATABASE ERROR] Please ensure MySQL is running and credentials are correct');
+    process.exit(1);
+  }
+}
+
+// Create Database Tables
+async function createTables() {
+  const createProxiesTable = `
+    CREATE TABLE IF NOT EXISTS proxies (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      host VARCHAR(255) NOT NULL,
+      port INT NOT NULL,
+      username VARCHAR(255),
+      password VARCHAR(255),
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    )
+  `;
+  
+  const createBotsTable = `
+    CREATE TABLE IF NOT EXISTS bots (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      username VARCHAR(255) NOT NULL,
+      host VARCHAR(255) NOT NULL,
+      port INT NOT NULL,
+      version VARCHAR(50) NOT NULL,
+      use_proxy BOOLEAN DEFAULT FALSE,
+      proxy_index INT DEFAULT 0,
+      login_command TEXT,
+      anti_afk BOOLEAN DEFAULT TRUE,
+      auto_mining BOOLEAN DEFAULT FALSE,
+      auto_attack BOOLEAN DEFAULT FALSE,
+      attack_interval DECIMAL(4,2) DEFAULT 1.0,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    )
+  `;
+  
+  await dbPool.query(createProxiesTable);
+  await dbPool.query(createBotsTable);
+  
+  console.log('[DATABASE] Tables created/verified successfully');
+}
+
 // Middleware
 app.use(bodyParser.json());
 app.use(bodyParser.urlencoded({ extended: true }));
 
-// Cache prevention headers
 const noCacheHeaders = (req, res, next) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   res.setHeader('Pragma', 'no-cache');
@@ -29,33 +109,25 @@ const noCacheHeaders = (req, res, next) => {
   next();
 };
 
-// Apply no-cache to all routes
 app.use(noCacheHeaders);
 
-// Root redirect - MUST be before authentication middleware
 app.get('/', (req, res) => {
   const token = req.headers.cookie?.split('auth_token=')[1]?.split(';')[0];
   if (token && authTokens.has(token)) {
-    // Authenticated - redirect to index
     return res.redirect('/index.html');
   } else {
-    // Not authenticated - redirect to login
     return res.redirect('/login.html');
   }
 });
 
-// Authentication middleware for static files
 app.use((req, res, next) => {
-  // Allow login page and styles without auth
   if (req.path === '/login.html' || req.path === '/styles.css') {
     return next();
   }
   
-  // Check auth for protected files
   if (req.path.endsWith('.html') || req.path.endsWith('.js')) {
     const token = req.headers.cookie?.split('auth_token=')[1]?.split(';')[0];
     if (!token || !authTokens.has(token)) {
-      // Redirect to login page
       return res.redirect('/login.html');
     }
   }
@@ -63,10 +135,8 @@ app.use((req, res, next) => {
   next();
 });
 
-// Serve static files
 app.use(express.static(path.join(__dirname, 'public')));
 
-// Authentication middleware for API
 const requireAuth = (req, res, next) => {
   const token = req.headers.cookie?.split('auth_token=')[1]?.split(';')[0];
   if (!token || !authTokens.has(token)) {
@@ -113,9 +183,8 @@ app.post('/api/proxy/add', requireAuth, async (req, res) => {
     };
     proxies.push(proxy);
     
-    // Check proxy status
     checkProxyStatus(proxies.length - 1);
-    savePersistence();
+    await savePersistence();
     
     console.log(`[SUCCESS] Proxy added: ${host}:${port}`);
     res.json({ success: true, index: proxies.length - 1 });
@@ -146,11 +215,11 @@ app.post('/api/proxy/check-all', requireAuth, async (req, res) => {
   res.json({ success: true });
 });
 
-app.delete('/api/proxy/:index', requireAuth, (req, res) => {
+app.delete('/api/proxy/:index', requireAuth, async (req, res) => {
   const index = parseInt(req.params.index);
   if (index >= 0 && index < proxies.length) {
     proxies.splice(index, 1);
-    savePersistence();
+    await savePersistence();
     res.json({ success: true });
   } else {
     res.status(404).json({ error: 'Proxy not found' });
@@ -181,7 +250,7 @@ async function checkProxyStatus(index) {
 }
 
 // Bot Management
-app.post('/api/bot/create', requireAuth, (req, res) => {
+app.post('/api/bot/create', requireAuth, async (req, res) => {
   try {
     const { username, host, port, version, useProxy, proxyIndex, loginCommand } = req.body;
     
@@ -198,6 +267,9 @@ app.post('/api/bot/create', requireAuth, (req, res) => {
       proxyIndex: parseInt(proxyIndex) || 0,
       loginCommand: loginCommand || '',
       antiAFK: true,
+      autoMining: false,
+      autoAttack: false,
+      attackInterval: 1.0,
       status: 'Connecting...',
       chatHistory: [],
       startTime: Date.now(),
@@ -207,7 +279,7 @@ app.post('/api/bot/create', requireAuth, (req, res) => {
     
     bots.set(botId, botConfig);
     createBot(botId);
-    savePersistence();
+    await savePersistence();
     
     console.log(`[SUCCESS] Bot created with ID: ${botId}`);
     res.json({ success: true, id: botId });
@@ -252,6 +324,9 @@ app.get('/api/bot/:id', requireAuth, (req, res) => {
       `${proxies[bot.proxyIndex].host}:${proxies[bot.proxyIndex].port}` : null,
     chatHistory: bot.chatHistory,
     antiAFK: bot.antiAFK,
+    autoMining: bot.autoMining,
+    autoAttack: bot.autoAttack,
+    attackInterval: bot.attackInterval,
     loginCommand: bot.loginCommand
   });
 });
@@ -277,7 +352,7 @@ app.post('/api/bot/:id/chat', requireAuth, (req, res) => {
   }
 });
 
-app.post('/api/bot/:id/antiafk', requireAuth, (req, res) => {
+app.post('/api/bot/:id/antiafk', requireAuth, async (req, res) => {
   const botId = parseInt(req.params.id);
   const bot = bots.get(botId);
   
@@ -294,11 +369,75 @@ app.post('/api/bot/:id/antiafk', requireAuth, (req, res) => {
     bot.antiAFKInterval = null;
   }
   
-  savePersistence();
+  await savePersistence();
   res.json({ success: true, enabled: bot.antiAFK });
 });
 
-app.post('/api/bot/:id/logincommand', requireAuth, (req, res) => {
+app.post('/api/bot/:id/automining', requireAuth, async (req, res) => {
+  const botId = parseInt(req.params.id);
+  const bot = bots.get(botId);
+  
+  if (!bot) {
+    return res.status(404).json({ error: 'Bot not found' });
+  }
+  
+  bot.autoMining = !bot.autoMining;
+  
+  if (bot.autoMining && bot.instance && bot.instance.entity) {
+    startAutoMining(botId);
+  } else if (!bot.autoMining && bot.autoMiningInterval) {
+    clearInterval(bot.autoMiningInterval);
+    bot.autoMiningInterval = null;
+    addChatMessage(botId, '⛏️ Auto-mining disabled', 'success');
+    console.log(`[AUTO-MINING] Stopped for bot: ${bot.username}`);
+  }
+  
+  await savePersistence();
+  res.json({ success: true, enabled: bot.autoMining });
+});
+
+app.post('/api/bot/:id/autoattack', requireAuth, async (req, res) => {
+  const botId = parseInt(req.params.id);
+  const bot = bots.get(botId);
+  
+  if (!bot) {
+    return res.status(404).json({ error: 'Bot not found' });
+  }
+  
+  const { interval, updateOnly } = req.body;
+  
+  if (interval !== undefined) {
+    bot.attackInterval = parseFloat(interval);
+  }
+  
+  if (updateOnly) {
+    if (bot.autoAttack) {
+      if (bot.autoAttackInterval) {
+        clearInterval(bot.autoAttackInterval);
+        bot.autoAttackInterval = null;
+      }
+      startAutoAttack(botId);
+    }
+    await savePersistence();
+    return res.json({ success: true, enabled: bot.autoAttack });
+  }
+  
+  bot.autoAttack = !bot.autoAttack;
+  
+  if (bot.autoAttack && bot.instance && bot.instance.entity) {
+    startAutoAttack(botId);
+  } else if (!bot.autoAttack && bot.autoAttackInterval) {
+    clearInterval(bot.autoAttackInterval);
+    bot.autoAttackInterval = null;
+    addChatMessage(botId, '⚔️ Auto-attack disabled', 'success');
+    console.log(`[AUTO-ATTACK] Stopped for bot: ${bot.username}`);
+  }
+  
+  await savePersistence();
+  res.json({ success: true, enabled: bot.autoAttack });
+});
+
+app.post('/api/bot/:id/logincommand', requireAuth, async (req, res) => {
   const botId = parseInt(req.params.id);
   const bot = bots.get(botId);
   const { command } = req.body;
@@ -308,11 +447,11 @@ app.post('/api/bot/:id/logincommand', requireAuth, (req, res) => {
   }
   
   bot.loginCommand = command || '';
-  savePersistence();
+  await savePersistence();
   res.json({ success: true });
 });
 
-app.delete('/api/bot/:id', requireAuth, (req, res) => {
+app.delete('/api/bot/:id', requireAuth, async (req, res) => {
   const botId = parseInt(req.params.id);
   const bot = bots.get(botId);
   
@@ -320,43 +459,81 @@ app.delete('/api/bot/:id', requireAuth, (req, res) => {
     return res.status(404).json({ error: 'Bot not found' });
   }
   
-  console.log(`[API] Deleting bot: ${bot.username} (ID: ${botId})`);
+  console.log(`[API] Deleting bot: ${bot.username} (ID: ${botId}, Instance: ${bot.instanceId || 'none'})`);
   
-  // Mark bot as deleted to prevent error handlers from triggering
+  // CRITICAL: Mark as deleted FIRST to stop all event handlers
   bot.deleted = true;
+  bot.reconnecting = false;
   
-  // Clean up bot instance safely
-  if (bot.instance) {
-    try {
-      // Remove all listeners first to prevent any callbacks
-      bot.instance.removeAllListeners();
-      // End the connection gracefully
-      bot.instance.end();
-    } catch (err) {
-      // Ignore any errors during cleanup
-      console.log(`[LOG] Bot cleanup error (ignored): ${err.message}`);
-    }
-  }
-  
-  // Clear all intervals and timeouts
-  if (bot.antiAFKInterval) {
-    clearInterval(bot.antiAFKInterval);
-    bot.antiAFKInterval = null;
-  }
+  // Stop reconnection countdown immediately
   if (bot.reconnectTimeout) {
+    console.log(`[BOT] Stopping reconnect timeout for ${bot.username}`);
+    clearInterval(bot.reconnectTimeout);
     clearTimeout(bot.reconnectTimeout);
     bot.reconnectTimeout = null;
   }
   
+  // Clear all feature intervals
+  if (bot.antiAFKInterval) {
+    console.log(`[BOT] Stopping Anti-AFK for ${bot.username}`);
+    clearInterval(bot.antiAFKInterval);
+    bot.antiAFKInterval = null;
+  }
+  if (bot.autoMiningInterval) {
+    console.log(`[BOT] Stopping Auto-Mining for ${bot.username}`);
+    clearInterval(bot.autoMiningInterval);
+    bot.autoMiningInterval = null;
+  }
+  if (bot.autoAttackInterval) {
+    console.log(`[BOT] Stopping Auto-Attack for ${bot.username}`);
+    clearInterval(bot.autoAttackInterval);
+    bot.autoAttackInterval = null;
+  }
+  
+  // CRITICAL: Properly end the Minecraft connection
+  if (bot.instance) {
+    try {
+      console.log(`[BOT] Ending Minecraft connection for ${bot.username}`);
+      
+      // Remove all event listeners to prevent any callbacks
+      bot.instance.removeAllListeners();
+      
+      // Send quit packet and close connection
+      bot.instance.quit();
+      
+      // Force end connection after a short delay
+      setTimeout(() => {
+        try {
+          if (bot.instance) {
+            bot.instance.end();
+            bot.instance = null;
+          }
+        } catch (err) {
+          console.log(`[BOT] Force end error (ignored): ${err.message}`);
+        }
+      }, 500);
+      
+    } catch (err) {
+      console.log(`[BOT] Error ending connection (ignored): ${err.message}`);
+      // Force end even if quit fails
+      try {
+        bot.instance.end();
+      } catch (e) {}
+      bot.instance = null;
+    }
+  }
+  
   // Remove from bots map
   bots.delete(botId);
-  savePersistence();
   
-  console.log(`[SUCCESS] Bot deleted: ${bot.username} (ID: ${botId})`);
+  // Save to database (removes bot from database)
+  await savePersistence();
+  
+  console.log(`[SUCCESS] Bot ${bot.username} (ID: ${botId}) completely deleted and disconnected`);
   res.json({ success: true });
 });
 
-// Bot creation and management
+// Bot creation and management functions
 function createBot(botId) {
   const bot = bots.get(botId);
   if (!bot) return;
@@ -405,14 +582,8 @@ function createBot(botId) {
     bot.loggedIn = false;
     bot.deleted = false;
     
-    // CRITICAL: Add error handler FIRST before any other event handlers
-    // This prevents unhandled error crashes
     botInstance.on('error', (err) => {
-      if (bot.deleted || !bots.has(botId)) {
-        // Bot was deleted, ignore all errors silently
-        return;
-      }
-      // Log error but don't crash
+      if (bot.deleted || !bots.has(botId)) return;
       console.log(`[BOT ERROR] ${bot.username}: ${err.message}`);
       addChatMessage(botId, `⚠ ${err.message}`, 'error');
       bot.status = `⚠ ${err.message}`;
@@ -440,9 +611,7 @@ function createBot(botId) {
               bot.instance.chat(bot.loginCommand);
               addChatMessage(botId, `✓ Executed login command: ${bot.loginCommand}`, 'success');
               bot.loginCommandExecuted = true;
-            } catch (err) {
-              // Ignore command errors
-            }
+            } catch (err) {}
           }
         }, 1000);
       }
@@ -453,18 +622,48 @@ function createBot(botId) {
       bot.status = '✓ Spawned in game - Ready!';
       addChatMessage(botId, '✓ Spawned in game - Ready!', 'success');
       
-      if (bot.antiAFK) {
-        startAntiAFK(botId);
-      }
+      if (bot.antiAFK) startAntiAFK(botId);
+      if (bot.autoMining) startAutoMining(botId);
+      if (bot.autoAttack) startAutoAttack(botId);
     });
     
     botInstance.on('message', (message) => {
       if (bot.deleted || !bots.has(botId)) return;
       try {
-        addChatMessage(botId, message.toString(), 'chat');
-      } catch (err) {
-        // Ignore message errors
-      }
+        // Extract message text
+        const messageText = message.toString();
+        
+        // Try to extract username from message format
+        // Minecraft chat formats: "<username> text" or "username: text" or "[username] text"
+        let username = null;
+        let cleanMessage = messageText;
+        
+        // Pattern 1: <username> message
+        const pattern1 = /^<([^>]+)>\s*(.*)$/;
+        const match1 = messageText.match(pattern1);
+        if (match1) {
+          username = match1[1];
+          cleanMessage = match1[2];
+        } else {
+          // Pattern 2: [username] message
+          const pattern2 = /^\[([^\]]+)\]\s*(.*)$/;
+          const match2 = messageText.match(pattern2);
+          if (match2) {
+            username = match2[1];
+            cleanMessage = match2[2];
+          } else {
+            // Pattern 3: username: message
+            const pattern3 = /^([^:]+):\s*(.*)$/;
+            const match3 = messageText.match(pattern3);
+            if (match3 && !match3[1].includes(' ') && match3[1].length < 20) {
+              username = match3[1];
+              cleanMessage = match3[2];
+            }
+          }
+        }
+        
+        addChatMessage(botId, messageText, 'chat', username);
+      } catch (err) {}
     });
     
     botInstance.on('kicked', (reason) => {
@@ -474,9 +673,7 @@ function createBot(botId) {
         addChatMessage(botId, `✗ Kicked: ${kickMsg}`, 'error');
         bot.status = `✗ Kicked: ${kickMsg}`;
         scheduleReconnect(botId);
-      } catch (err) {
-        // Ignore kick handling errors
-      }
+      } catch (err) {}
     });
     
     botInstance.on('end', () => {
@@ -497,28 +694,56 @@ function createBot(botId) {
 
 function scheduleReconnect(botId) {
   const bot = bots.get(botId);
-  if (!bot || bot.reconnecting || bot.deleted) return;
+  if (!bot || bot.reconnecting || bot.deleted) {
+    if (bot && bot.deleted) {
+      console.log(`[BOT] Not reconnecting ${bot.username} - bot is deleted`);
+    }
+    return;
+  }
   
+  console.log(`[BOT] Scheduling reconnect for ${bot.username}`);
   bot.reconnecting = true;
   bot.loggedIn = false;
   
+  // Clean up existing instance
   if (bot.instance) {
     try {
+      console.log(`[BOT] Cleaning up old instance for ${bot.username}`);
       bot.instance.removeAllListeners();
+      bot.instance.end();
+      bot.instance = null;
     } catch (err) {
-      // Ignore cleanup errors
+      console.log(`[BOT] Error cleaning up instance: ${err.message}`);
     }
   }
+  
+  // Clear all feature intervals
   if (bot.antiAFKInterval) {
     clearInterval(bot.antiAFKInterval);
     bot.antiAFKInterval = null;
+  }
+  if (bot.autoMiningInterval) {
+    clearInterval(bot.autoMiningInterval);
+    bot.autoMiningInterval = null;
+  }
+  if (bot.autoAttackInterval) {
+    clearInterval(bot.autoAttackInterval);
+    bot.autoAttackInterval = null;
+  }
+  
+  // Clear any existing reconnect timeout
+  if (bot.reconnectTimeout) {
+    clearInterval(bot.reconnectTimeout);
+    bot.reconnectTimeout = null;
   }
   
   let countdown = 5;
   const countdownMsg = { text: '', type: 'error', timestamp: Date.now() };
   
   const countdownInterval = setInterval(() => {
+    // Double-check bot still exists and isn't deleted
     if (bot.deleted || !bots.has(botId)) {
+      console.log(`[BOT] Stopping reconnect countdown - bot deleted`);
       clearInterval(countdownInterval);
       return;
     }
@@ -537,8 +762,14 @@ function scheduleReconnect(botId) {
     
     if (countdown < 0) {
       clearInterval(countdownInterval);
+      bot.reconnectTimeout = null;
+      
+      // Final check before creating new bot
       if (!bot.deleted && bots.has(botId)) {
+        console.log(`[BOT] Countdown complete, creating new instance for ${bot.username}`);
         createBot(botId);
+      } else {
+        console.log(`[BOT] Not creating bot - was deleted during countdown`);
       }
     }
   }, 1000);
@@ -588,21 +819,89 @@ function startAntiAFK(botId) {
           if (Math.random() > 0.3) bot.instance.swingArm();
           break;
       }
-    } catch (err) {
-      // Ignore errors
-    }
+    } catch (err) {}
     
     actionIndex++;
   }, 2000);
 }
 
-function addChatMessage(botId, text, type = 'chat') {
+function startAutoMining(botId) {
+  const bot = bots.get(botId);
+  if (!bot || !bot.instance || !bot.instance.entity) return;
+  
+  if (bot.autoMiningInterval) clearInterval(bot.autoMiningInterval);
+  
+  console.log(`[AUTO-MINING] Started for bot: ${bot.username}`);
+  addChatMessage(botId, '⛏️ Auto-mining enabled - Holding left click', 'success');
+  
+  let digging = false;
+  
+  bot.autoMiningInterval = setInterval(() => {
+    if (!bot.instance || !bot.instance.entity || bot.deleted) {
+      clearInterval(bot.autoMiningInterval);
+      return;
+    }
+    
+    try {
+      bot.instance.swingArm('right');
+      
+      if (!digging) {
+        const block = bot.instance.blockAtCursor(5);
+        if (block && block.name !== 'air') {
+          digging = true;
+          bot.instance.dig(block, false).then(() => {
+            digging = false;
+          }).catch(() => {
+            digging = false;
+          });
+        }
+      }
+    } catch (err) {
+      digging = false;
+    }
+  }, 100);
+}
+
+function startAutoAttack(botId) {
+  const bot = bots.get(botId);
+  if (!bot || !bot.instance || !bot.instance.entity) return;
+  
+  if (bot.autoAttackInterval) clearInterval(bot.autoAttackInterval);
+  
+  const intervalMs = (bot.attackInterval || 1.0) * 1000;
+  console.log(`[AUTO-ATTACK] Started for bot: ${bot.username} (interval: ${bot.attackInterval}s)`);
+  addChatMessage(botId, `⚔️ Auto-attack enabled - Attacking every ${bot.attackInterval}s`, 'success');
+  
+  bot.autoAttackInterval = setInterval(() => {
+    if (!bot.instance || !bot.instance.entity || bot.deleted) {
+      clearInterval(bot.autoAttackInterval);
+      return;
+    }
+    
+    try {
+      const entity = bot.instance.nearestEntity((e) => {
+        if (e === bot.instance.entity) return false;
+        const isMob = e.type === 'mob' || e.type === 'player' || e.type === 'hostile' || e.type === 'animal';
+        const distance = bot.instance.entity.position.distanceTo(e.position);
+        return isMob && distance <= 4;
+      });
+      
+      if (entity) {
+        bot.instance.attack(entity);
+        console.log(`[AUTO-ATTACK] ${bot.username} attacked ${entity.name || entity.username || 'entity'}`);
+      }
+    } catch (err) {}
+  }, intervalMs);
+}
+
+function addChatMessage(botId, text, type = 'chat', username = null) {
   const bot = bots.get(botId);
   if (!bot) return;
   
   bot.chatHistory.push({
     text,
     type,
+    username,
     timestamp: Date.now()
   });
   
@@ -611,71 +910,95 @@ function addChatMessage(botId, text, type = 'chat') {
   }
 }
 
-// Persistence / Logging System
-function savePersistence() {
+// Database Persistence
+async function savePersistence() {
   try {
-    const data = {
-      timestamp: new Date().toISOString(),
-      proxies: proxies.map(p => ({
-        host: p.host,
-        port: p.port,
-        username: p.username,
-        password: p.password,
-        status: 'unchecked'
-      })),
-      bots: Array.from(bots.values()).map(bot => ({
-        username: bot.username,
-        host: bot.host,
-        port: bot.port,
-        version: bot.version,
-        useProxy: bot.useProxy,
-        proxyIndex: bot.proxyIndex,
-        loginCommand: bot.loginCommand,
-        antiAFK: bot.antiAFK
-      }))
-    };
+    await dbPool.query('DELETE FROM proxies');
     
-    fs.writeFileSync(PERSISTENCE_FILE, JSON.stringify(data, null, 2));
-    console.log(`[LOG] Saved state: ${data.bots.length} bots, ${data.proxies.length} proxies`);
+    if (proxies.length > 0) {
+      const proxyValues = proxies.map(p => [p.host, p.port, p.username || '', p.password || '']);
+      await dbPool.query(
+        'INSERT INTO proxies (host, port, username, password) VALUES ?',
+        [proxyValues]
+      );
+    }
+    
+    await dbPool.query('DELETE FROM bots');
+    
+    const botArray = Array.from(bots.values());
+    if (botArray.length > 0) {
+      const botValues = botArray.map(bot => [
+        bot.username,
+        bot.host,
+        bot.port,
+        bot.version,
+        bot.useProxy ? 1 : 0,
+        bot.proxyIndex,
+        bot.loginCommand || '',
+        bot.antiAFK ? 1 : 0,
+        bot.autoMining ? 1 : 0,
+        bot.autoAttack ? 1 : 0,
+        bot.attackInterval
+      ]);
+      
+      await dbPool.query(
+        `INSERT INTO bots (username, host, port, version, use_proxy, proxy_index, 
+         login_command, anti_afk, auto_mining, auto_attack, attack_interval) VALUES ?`,
+        [botValues]
+      );
+    }
+    
+    console.log(`[DATABASE] Saved state: ${botArray.length} bots, ${proxies.length} proxies`);
   } catch (err) {
-    console.error('[ERROR] Failed to save persistence:', err);
+    console.error('[DATABASE ERROR] Failed to save persistence:', err.message);
   }
 }
 
-function loadPersistence() {
-  if (!fs.existsSync(PERSISTENCE_FILE)) {
-    console.log('[LOG] No previous session found. Starting fresh.');
-    return;
-  }
-  
+async function loadPersistence() {
   try {
-    const data = JSON.parse(fs.readFileSync(PERSISTENCE_FILE, 'utf8'));
-    console.log(`[LOG] Loading previous session from ${data.timestamp}`);
+    console.log('[DATABASE] Loading previous session...');
     
-    // Restore proxies
-    if (data.proxies && data.proxies.length > 0) {
-      data.proxies.forEach(proxy => {
-        proxies.push(proxy);
-        console.log(`[LOG] Restored proxy: ${proxy.host}:${proxy.port}`);
+    const [proxyRows] = await dbPool.query('SELECT * FROM proxies ORDER BY id');
+    
+    if (proxyRows.length > 0) {
+      proxyRows.forEach(row => {
+        proxies.push({
+          host: row.host,
+          port: row.port,
+          username: row.username,
+          password: row.password,
+          status: 'unchecked'
+        });
+        console.log(`[DATABASE] Restored proxy: ${row.host}:${row.port}`);
       });
       
-      // Check all proxies after restore
       proxies.forEach((_, index) => checkProxyStatus(index));
-      console.log(`[LOG] Checking ${proxies.length} restored proxies...`);
+      console.log(`[DATABASE] Checking ${proxies.length} restored proxies...`);
     }
     
-    // Restore bots after a delay
-    if (data.bots && data.bots.length > 0) {
+    const [botRows] = await dbPool.query('SELECT * FROM bots ORDER BY id');
+    
+    if (botRows.length > 0) {
       setTimeout(() => {
-        console.log(`[LOG] Restoring ${data.bots.length} bots...`);
-        data.bots.forEach(botData => {
+        console.log(`[DATABASE] Restoring ${botRows.length} bots...`);
+        botRows.forEach(row => {
           const botId = botIdCounter++;
           const botConfig = {
             id: botId,
-            ...botData,
+            username: row.username,
+            host: row.host,
+            port: row.port,
+            version: row.version,
+            useProxy: row.use_proxy === 1,
+            proxyIndex: row.proxy_index,
+            loginCommand: row.login_command,
+            antiAFK: row.anti_afk === 1,
+            autoMining: row.auto_mining === 1,
+            autoAttack: row.auto_attack === 1,
+            attackInterval: parseFloat(row.attack_interval),
             status: 'Connecting...',
             chatHistory: [{ 
-              text: '🔄 Restored from previous session - Reconnecting...', 
+              text: '🔄 Restored from database - Reconnecting...', 
               type: 'success', 
               timestamp: Date.now() 
             }],
@@ -685,47 +1008,99 @@ function loadPersistence() {
           };
           
           bots.set(botId, botConfig);
-          console.log(`[LOG] Restoring bot: ${botData.username} -> ${botData.host}:${botData.port}`);
+          console.log(`[DATABASE] Restoring bot: ${row.username} -> ${row.host}:${row.port}`);
           createBot(botId);
         });
-        console.log(`[LOG] All bots restored and reconnecting...`);
+        console.log(`[DATABASE] All bots restored and reconnecting...`);
       }, 2000);
     } else {
-      console.log('[LOG] No bots to restore.');
+      console.log('[DATABASE] No bots to restore.');
+    }
+    
+    if (proxyRows.length === 0 && botRows.length === 0) {
+      console.log('[DATABASE] No previous session found. Starting fresh.');
     }
   } catch (err) {
-    console.error('[ERROR] Failed to load persistence:', err);
+    console.error('[DATABASE ERROR] Failed to load persistence:', err.message);
   }
 }
 
-setInterval(savePersistence, 30000);
+// Auto-save to database every 30 seconds
+setInterval(() => {
+  savePersistence();
+}, 30000);
+
+// Auto-check proxies every 60 seconds
 setInterval(() => {
   proxies.forEach((_, index) => checkProxyStatus(index));
 }, 60000);
 
-// Global error handlers to prevent ANY crashes
+// CRITICAL: Ghost bot cleanup - runs every 60 seconds
+setInterval(() => {
+  console.log(`[CLEANUP] Checking for ghost bots... (${bots.size} bots in memory)`);
+  
+  bots.forEach((bot, botId) => {
+    // Check for bots that should be deleted
+    if (bot.deleted) {
+      console.log(`[CLEANUP] Found ghost bot ${bot.username} (ID: ${botId}) - removing`);
+      
+      // Force cleanup
+      if (bot.instance) {
+        try {
+          bot.instance.removeAllListeners();
+          bot.instance.quit();
+          setTimeout(() => {
+            try {
+              bot.instance.end();
+            } catch (err) {}
+          }, 500);
+        } catch (err) {}
+      }
+      
+      // Clear all intervals
+      if (bot.antiAFKInterval) clearInterval(bot.antiAFKInterval);
+      if (bot.autoMiningInterval) clearInterval(bot.autoMiningInterval);
+      if (bot.autoAttackInterval) clearInterval(bot.autoAttackInterval);
+      if (bot.reconnectTimeout) clearInterval(bot.reconnectTimeout);
+      
+      // Remove from map
+      bots.delete(botId);
+    }
+  });
+}, 60000);
+
 process.on('uncaughtException', (err) => {
   console.error('[CRITICAL ERROR] Uncaught Exception:', err.message);
   console.error('Stack:', err.stack);
-  // Don't exit, keep server running
 });
 
 process.on('unhandledRejection', (reason, promise) => {
   console.error('[CRITICAL ERROR] Unhandled Rejection at:', promise);
   console.error('Reason:', reason);
-  // Don't exit, keep server running
 });
 
-app.listen(PORT, '0.0.0.0', () => {
-  console.log('='.repeat(50));
-  console.log(`[SERVER] Minecraft Bot Manager starting...`);
-  console.log(`[SERVER] Running on http://localhost:${PORT}`);
-  console.log(`[SERVER] Login password: ${PASSWORD}`);
-  console.log('='.repeat(50));
-  loadPersistence();
-}).on('error', (err) => {
-  if (err.code === 'EADDRINUSE') {
-    console.error(`[ERROR] Port ${PORT} is already in use`);
+async function startServer() {
+  try {
+    await initDatabase();
+    
+    app.listen(PORT, '0.0.0.0', () => {
+      console.log('='.repeat(50));
+      console.log(`[SERVER] Minecraft Bot Manager starting...`);
+      console.log(`[SERVER] Running on http://localhost:${PORT}`);
+      console.log(`[SERVER] Login password: ${PASSWORD}`);
+      console.log('='.repeat(50));
+      
+      loadPersistence();
+    }).on('error', (err) => {
+      if (err.code === 'EADDRINUSE') {
+        console.error(`[ERROR] Port ${PORT} is already in use`);
+        process.exit(1);
+      }
+    });
+  } catch (err) {
+    console.error('[ERROR] Failed to start server:', err);
     process.exit(1);
   }
-});
+}
+
+startServer();

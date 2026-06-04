@@ -521,6 +521,12 @@ header h1 {
 .chat-message.chat {
     background: white;
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.05);
+    word-wrap: break-word;
+}
+
+.chat-message.chat strong {
+    font-weight: 700;
+    margin-right: 4px;
 }
 
 .chat-message.error {

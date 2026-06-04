@@ -93,6 +93,26 @@ async function loadBotData() {
         antiafkStatus.textContent = bot.antiAFK ? 'Enabled' : 'Disabled';
         antiafkStatus.style.color = bot.antiAFK ? '#28a745' : '#dc3545';
         
+        // Update auto-mining toggle
+        const autominingToggle = document.getElementById('automining-toggle');
+        const autominingStatus = document.getElementById('automining-status');
+        autominingToggle.checked = bot.autoMining || false;
+        autominingStatus.textContent = bot.autoMining ? 'Enabled' : 'Disabled';
+        autominingStatus.style.color = bot.autoMining ? '#28a745' : '#dc3545';
+        
+        // Update auto-attack toggle
+        const autoattackToggle = document.getElementById('autoattack-toggle');
+        const autoattackStatus = document.getElementById('autoattack-status');
+        autoattackToggle.checked = bot.autoAttack || false;
+        autoattackStatus.textContent = bot.autoAttack ? 'Enabled' : 'Disabled';
+        autoattackStatus.style.color = bot.autoAttack ? '#28a745' : '#dc3545';
+        
+        // Update attack interval
+        const attackIntervalInput = document.getElementById('attack-interval');
+        if (bot.attackInterval && attackIntervalInput.value !== bot.attackInterval.toString()) {
+            attackIntervalInput.value = bot.attackInterval;
+        }
+        
         // Update login command
         const loginCommandInput = document.getElementById('login-command');
         if (loginCommandInput.value !== bot.loginCommand) {
@@ -109,9 +129,16 @@ function updateChat(chatHistory) {
     
     chatDisplay.innerHTML = chatHistory.map(msg => {
         const time = new Date(msg.timestamp).toLocaleTimeString();
+        
+        // If message has a username, display it prominently
+        let messageContent = msg.text;
+        if (msg.username && msg.type === 'chat') {
+            messageContent = `<strong style="color: #667eea;">${msg.username}:</strong> ${msg.text.replace(msg.username + ':', '').replace('<' + msg.username + '>', '').replace('[' + msg.username + ']', '').trim()}`;
+        }
+        
         return `
             <div class="chat-message ${msg.type}">
-                ${msg.text}
+                ${messageContent}
                 <span class="chat-timestamp">${time}</span>
             </div>
         `;
@@ -180,6 +207,71 @@ document.getElementById('antiafk-toggle').addEventListener('change', async (e) =
     } catch (err) {
         alert('Error toggling anti-AFK: ' + err.message);
     }
+});
+
+// Toggle Auto Mining
+document.getElementById('automining-toggle').addEventListener('change', async (e) => {
+    try {
+        const response = await fetch(`/api/bot/${botId}/automining?` + new Date().getTime(), {
+            method: 'POST'
+        });
+        
+        const data = await response.json();
+        
+        if (data.success) {
+            const statusSpan = document.getElementById('automining-status');
+            statusSpan.textContent = data.enabled ? 'Enabled' : 'Disabled';
+            statusSpan.style.color = data.enabled ? '#28a745' : '#dc3545';
+        }
+    } catch (err) {
+        alert('Error toggling auto-mining: ' + err.message);
+    }
+});
+
+// Toggle Auto Attack
+document.getElementById('autoattack-toggle').addEventListener('change', async (e) => {
+    try {
+        const interval = parseFloat(document.getElementById('attack-interval').value);
+        
+        const response = await fetch(`/api/bot/${botId}/autoattack?` + new Date().getTime(), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ interval })
+        });
+        
+        const data = await response.json();
+        
+        if (data.success) {
+            const statusSpan = document.getElementById('autoattack-status');
+            statusSpan.textContent = data.enabled ? 'Enabled' : 'Disabled';
+            statusSpan.style.color = data.enabled ? '#28a745' : '#dc3545';
+        }
+    } catch (err) {
+        alert('Error toggling auto-attack: ' + err.message);
+    }
+});
+
+// Attack Interval Input - Auto-save
+let attackIntervalTimeout = null;
+document.getElementById('attack-interval').addEventListener('input', () => {
+    if (attackIntervalTimeout) clearTimeout(attackIntervalTimeout);
+    
+    attackIntervalTimeout = setTimeout(async () => {
+        const interval = parseFloat(document.getElementById('attack-interval').value);
+        const isEnabled = document.getElementById('autoattack-toggle').checked;
+        
+        if (isEnabled) {
+            try {
+                await fetch(`/api/bot/${botId}/autoattack?` + new Date().getTime(), {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ interval, updateOnly: true })
+                });
+            } catch (err) {
+                console.error('Error updating attack interval:', err);
+            }
+        }
+    }, 1000);
 });
 
 // Login Command Auto-save
