@@ -10,83 +10,207 @@
     <div class="container">
         <header>
             <h1>⛏️ Minecraft Bot Manager</h1>
+
+            <!-- Mode Switch -->
+            <div class="mode-switch-wrap" id="modeSwitchWrap">
+                <span class="mode-label" id="modeLabelNormal">Normal</span>
+                <label class="mode-toggle" for="modeToggle" title="Switch between Normal and Evil mode">
+                    <input type="checkbox" id="modeToggle">
+                    <span class="mode-slider">
+                        <span class="mode-knob"></span>
+                    </span>
+                </label>
+                <span class="mode-label evil" id="modeLabelEvil">😈 Evil Mode</span>
+            </div>
+
             <button id="logoutBtn" class="btn-secondary">Logout</button>
         </header>
 
-        <div class="grid">
-            <!-- Bot Creation Card -->
-            <div class="card">
-                <h2>Create New Bot</h2>
-                <div id="createBotForm">
-                    <div class="form-group">
-                        <label>Username</label>
-                        <input type="text" id="bot-username" required>
+        <!-- ═══════════════════════════ NORMAL MODE ═══════════════════════════ -->
+        <div id="normalMode">
+            <div class="grid">
+                <!-- Bot Creation Card -->
+                <div class="card">
+                    <h2>Create New Bot</h2>
+                    <div id="createBotForm">
+                        <div class="form-group">
+                            <label>Username</label>
+                            <input type="text" id="bot-username" required>
+                        </div>
+                        <div class="form-group">
+                            <label>Server Address</label>
+                            <input type="text" id="bot-host" required>
+                        </div>
+                        <div class="form-group">
+                            <label>Port</label>
+                            <input type="number" id="bot-port" value="25565" required>
+                        </div>
+                        <div class="form-group">
+                            <label>Minecraft Version</label>
+                            <input type="text" id="bot-version" placeholder="1.20.1" required>
+                        </div>
+                        <div class="form-group">
+                            <label>Login Command (optional)</label>
+                            <input type="text" id="bot-login-command" placeholder="/login password123">
+                        </div>
+                        <div class="form-group">
+                            <label>
+                                <input type="checkbox" id="bot-use-proxy">
+                                Use Proxy
+                            </label>
+                        </div>
+                        <div class="form-group" id="proxy-selector" style="display: none;">
+                            <label>Select Proxy</label>
+                            <select id="bot-proxy"></select>
+                        </div>
+                        <button type="button" id="createBotBtn" class="btn-primary">Create Bot</button>
                     </div>
-                    <div class="form-group">
-                        <label>Server Address</label>
-                        <input type="text" id="bot-host" required>
+                </div>
+
+                <!-- Proxy Management Card -->
+                <div class="card">
+                    <h2>Proxy Management</h2>
+                    <div id="addProxyForm">
+                        <div class="form-group">
+                            <label>Host</label>
+                            <input type="text" id="proxy-host" required>
+                        </div>
+                        <div class="form-group">
+                            <label>Port</label>
+                            <input type="number" id="proxy-port" required>
+                        </div>
+                        <div class="form-group">
+                            <label>Username (optional)</label>
+                            <input type="text" id="proxy-username">
+                        </div>
+                        <div class="form-group">
+                            <label>Password (optional)</label>
+                            <input type="password" id="proxy-password">
+                        </div>
+                        <button type="button" id="addProxyBtn" class="btn-primary">Add Proxy</button>
                     </div>
-                    <div class="form-group">
-                        <label>Port</label>
-                        <input type="number" id="bot-port" value="25565" required>
+                    
+                    <div class="proxy-controls">
+                        <button id="checkAllProxies" class="btn-secondary">Check All</button>
                     </div>
-                    <div class="form-group">
-                        <label>Minecraft Version</label>
-                        <input type="text" id="bot-version" placeholder="1.20.1" required>
-                    </div>
-                    <div class="form-group">
-                        <label>Login Command (optional)</label>
-                        <input type="text" id="bot-login-command" placeholder="/login password123">
-                    </div>
-                    <div class="form-group">
-                        <label>
-                            <input type="checkbox" id="bot-use-proxy">
-                            Use Proxy
-                        </label>
-                    </div>
-                    <div class="form-group" id="proxy-selector" style="display: none;">
-                        <label>Select Proxy</label>
-                        <select id="bot-proxy"></select>
-                    </div>
-                    <button type="button" id="createBotBtn" class="btn-primary">Create Bot</button>
+                    
+                    <div id="proxy-list" class="proxy-list"></div>
                 </div>
             </div>
 
-            <!-- Proxy Management Card -->
+            <!-- Active Sessions -->
             <div class="card">
-                <h2>Proxy Management</h2>
-                <div id="addProxyForm">
-                    <div class="form-group">
-                        <label>Host</label>
-                        <input type="text" id="proxy-host" required>
-                    </div>
-                    <div class="form-group">
-                        <label>Port</label>
-                        <input type="number" id="proxy-port" required>
-                    </div>
-                    <div class="form-group">
-                        <label>Username (optional)</label>
-                        <input type="text" id="proxy-username">
-                    </div>
-                    <div class="form-group">
-                        <label>Password (optional)</label>
-                        <input type="password" id="proxy-password">
-                    </div>
-                    <button type="button" id="addProxyBtn" class="btn-primary">Add Proxy</button>
-                </div>
-                
-                <div class="proxy-controls">
-                    <button id="checkAllProxies" class="btn-secondary">Check All</button>
-                </div>
-                
-                <div id="proxy-list" class="proxy-list"></div>
+                <h2>Active Sessions</h2>
+                <div id="sessions-grid" class="sessions-grid"></div>
             </div>
         </div>
 
-        <!-- Active Sessions -->
-        <div class="card">
-            <h2>Active Sessions</h2>
-            <div id="sessions-grid" class="sessions-grid"></div>
+        <!-- ═══════════════════════════ EVIL MODE ═══════════════════════════ -->
+        <div id="evilMode" style="display:none;">
+
+            <!-- Evil banner -->
+            <div class="evil-banner">
+                <div class="evil-banner-glow"></div>
+                <span class="evil-badge">😈 EVIL MODE</span>
+                <p>Deploy massive bot swarms through proxies to dominate servers.</p>
+            </div>
+
+            <div class="evil-grid">
+
+                <!-- LEFT: Config + Control -->
+                <div class="card evil-config-card">
+                    <h2>Evil Configuration</h2>
+
+                    <div class="evil-form">
+                        <div class="evil-row">
+                            <div class="form-group">
+                                <label>Server Address</label>
+                                <input type="text" id="ev-host" placeholder="play.example.com">
+                            </div>
+                            <div class="form-group ev-port">
+                                <label>Server Port</label>
+                                <input type="number" id="ev-port" value="25565">
+                            </div>
+                        </div>
+
+                        <div class="evil-row">
+                            <div class="form-group">
+                                <label>Minecraft Version</label>
+                                <input type="text" id="ev-version" placeholder="1.20.1">
+                            </div>
+                            <div class="form-group">
+                                <label>Username Base</label>
+                                <input type="text" id="ev-username" placeholder="CrazyPlayer">
+                            </div>
+                        </div>
+
+                        <div class="form-group">
+                            <label>Login Command <span class="label-hint">(optional, e.g. /login pass)</span></label>
+                            <input type="text" id="ev-login-cmd" placeholder="/login password123">
+                        </div>
+
+                        <div class="evil-row">
+                            <div class="form-group">
+                                <label>Threads <span class="label-hint">(simultaneous bots)</span></label>
+                                <input type="number" id="ev-threads" value="5" min="1" max="100">
+                            </div>
+                            <div class="form-group">
+                                <label>Select Proxy <span class="label-hint required">Required</span></label>
+                                <select id="ev-proxy"></select>
+                            </div>
+                        </div>
+
+                        <div class="evil-actions">
+                            <button id="ev-start-btn" class="btn-evil-start">
+                                <span class="btn-icon">💀</span> Launch Swarm
+                            </button>
+                            <button id="ev-stop-btn" class="btn-evil-stop" disabled>
+                                <span class="btn-icon">🛑</span> Terminate Swarm
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- RIGHT: Live Stats + Chat -->
+                <div class="card evil-live-card">
+                    <h2>Live Control</h2>
+
+                    <!-- Bot counter -->
+                    <div class="evil-stat-bar">
+                        <div class="evil-stat-item">
+                            <span class="evil-stat-label">Connected Bots</span>
+                            <span class="evil-stat-value" id="ev-connected-count">0</span>
+                        </div>
+                        <div class="evil-stat-item">
+                            <span class="evil-stat-label">Target Threads</span>
+                            <span class="evil-stat-value" id="ev-target-count">—</span>
+                        </div>
+                        <div class="evil-stat-item">
+                            <span class="evil-stat-label">Status</span>
+                            <span class="evil-stat-value" id="ev-run-status">
+                                <span class="ev-status-dot idle"></span> Inactive
+                            </span>
+                        </div>
+                    </div>
+
+                    <!-- Broadcast chat -->
+                    <div class="evil-chat-send">
+                        <div class="form-group" style="margin-bottom:0; flex:1;">
+                            <input type="text" id="ev-chat-msg" placeholder="Broadcast orders to all bots..." class="ev-chat-input">
+                        </div>
+                        <button id="ev-send-btn" class="btn-evil-send">Send</button>
+                    </div>
+
+                    <!-- Progress / log -->
+                    <div class="evil-log-wrap">
+                        <div class="evil-log-header">
+                            <span>Activity Log</span>
+                            <button id="ev-clear-log" class="ev-clear-btn">Clear</button>
+                        </div>
+                        <div id="ev-log" class="evil-log"></div>
+                    </div>
+                </div>
+            </div>
         </div>
     </div>
 

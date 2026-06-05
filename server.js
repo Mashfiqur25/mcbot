@@ -33,6 +33,191 @@ const bots = new Map();
 const proxies = [];
 let botIdCounter = 1;
 
+// ── Evil Mode State ─────────────────────────────────────────────────────────
+const evil_state = {
+  running: false,
+  config: null,          // { host, port, version, usernameBase, loginCmd, threads, proxyIndex }
+  bots: new Map(),       // botKey -> { username, instance, loggedIn, deleted }
+  log: [],               // activity log entries sent to clients via polling
+};
+
+function evilLog(text, type = 'info') {
+  const entry = { text, type, ts: Date.now() };
+  evil_state.log.push(entry);
+  if (evil_state.log.length > 200) evil_state.log.shift();
+}
+
+function evilRandSuffix(base) {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+  let s = '';
+  for (let i = 0; i < 4; i++) s += chars[Math.floor(Math.random() * chars.length)];
+  const n = Math.floor(Math.random() * 900) + 100;
+  return `${base}${n}${s}`;
+}
+
+function evilConnectedCount() {
+  let c = 0;
+  for (const b of evil_state.bots.values()) if (b.loggedIn) c++;
+  return c;
+}
+
+function evilAliveCount() {
+  return evil_state.bots.size;
+}
+
+function evilMaintainPool() {
+  if (!evil_state.running) return;
+  const cfg = evil_state.config;
+  const alive = evilAliveCount();
+  const need = Math.max(0, cfg.threads - alive);
+  for (let i = 0; i < need; i++) {
+    createEvilBot();
+  }
+}
+
+function createEvilBot() {
+  if (!evil_state.running) return;
+  const cfg = evil_state.config;
+  const username = evilRandSuffix(cfg.usernameBase);
+  const key = username + '_' + Date.now();
+
+  const proxy = proxies[cfg.proxyIndex];
+  if (!proxy) {
+    evilLog(`No proxy at index ${cfg.proxyIndex} — stopping Evil Mode`, 'error');
+    stopEvilMode();
+    return;
+  }
+
+  const botOptions = {
+    host: cfg.host,
+    port: cfg.port,
+    username,
+    version: cfg.version,
+    profileKeys: false,
+    hideErrors: true,
+    connect: (client) => {
+      SocksClient.createConnection({
+        proxy: {
+          host: proxy.host,
+          port: proxy.port,
+          type: 5,
+          userId: proxy.username || '',
+          password: proxy.password || ''
+        },
+        command: 'connect',
+        destination: { host: cfg.host, port: cfg.port },
+        timeout: 15000
+      }).then(info => {
+        client.setSocket(info.socket);
+        client.emit('connect');
+      }).catch(err => {
+        evilLog(`[${username}] Proxy error: ${err.message}`, 'error');
+        removeEvilBot(key, true);
+      });
+    }
+  };
+
+  let botRecord = { username, instance: null, loggedIn: false, deleted: false, key };
+  evil_state.bots.set(key, botRecord);
+  evilLog(`[${username}] Connecting via ${proxy.host}:${proxy.port}...`, 'info');
+
+  try {
+    const inst = mineflayer.createBot(botOptions);
+    botRecord.instance = inst;
+
+    const loginTimeout = setTimeout(() => {
+      if (!botRecord.deleted) {
+        evilLog(`[${username}] Login timeout`, 'error');
+        removeEvilBot(key, true);
+      }
+    }, 20000);
+
+    inst.once('login', () => {
+      if (botRecord.deleted) return;
+      clearTimeout(loginTimeout);
+      botRecord.loggedIn = true;
+      evilLog(`[${username}] ✓ Logged in`, 'success');
+
+      if (cfg.loginCmd) {
+        setTimeout(() => {
+          try { inst.chat(cfg.loginCmd); } catch(e) {}
+        }, 1200);
+      }
+    });
+
+    inst.once('spawn', () => {
+      if (botRecord.deleted) return;
+      evilLog(`[${username}] ✓ Spawned in world`, 'success');
+    });
+
+    inst.on('error', (err) => {
+      if (botRecord.deleted) return;
+      evilLog(`[${username}] Error: ${err.message}`, 'error');
+      removeEvilBot(key, true);
+    });
+
+    inst.on('kicked', (reason) => {
+      if (botRecord.deleted) return;
+      let msg = typeof reason === 'string' ? reason : JSON.stringify(reason);
+      evilLog(`[${username}] Kicked: ${msg.substring(0,80)}`, 'warn');
+      removeEvilBot(key, true);
+    });
+
+    inst.on('end', () => {
+      if (botRecord.deleted) return;
+      evilLog(`[${username}] Disconnected`, 'warn');
+      removeEvilBot(key, true);
+    });
+
+  } catch(err) {
+    evil_state.bots.delete(key);
+    evilLog(`[${username}] Create error: ${err.message}`, 'error');
+    if (evil_state.running) setTimeout(evilMaintainPool, 2000);
+  }
+}
+
+function removeEvilBot(key, respawn) {
+  const b = evil_state.bots.get(key);
+  if (!b) return;
+  b.deleted = true;
+  b.loggedIn = false;
+  try {
+    if (b.instance) {
+      b.instance.removeAllListeners();
+      b.instance.quit();
+      setTimeout(() => { try { b.instance.end(); } catch(e) {} }, 400);
+    }
+  } catch(e) {}
+  evil_state.bots.delete(key);
+
+  if (respawn && evil_state.running) {
+    setTimeout(evilMaintainPool, 1500);
+  }
+}
+
+function stopEvilMode() {
+  evil_state.running = false;
+  evilLog('⏹ Evil Mode stopped — all connections closed.', 'warn');
+  for (const [key, b] of evil_state.bots) {
+    b.deleted = true;
+    b.loggedIn = false;
+    try {
+      if (b.instance) {
+        b.instance.removeAllListeners();
+        b.instance.quit();
+        setTimeout(() => { try { b.instance.end(); } catch(e) {} }, 400);
+      }
+    } catch(e) {}
+  }
+  evil_state.bots.clear();
+  evil_state.config = null;
+  
+  dbPool.query('UPDATE evil_mode SET running = FALSE WHERE id = 1').catch(err => {
+    console.error('[DATABASE ERROR] Failed to save evil_mode stop:', err.message);
+  });
+}
+
+
 // Initialize Database Connection
 async function initDatabase() {
   try {
@@ -92,8 +277,29 @@ async function createTables() {
     )
   `;
   
+  const createEvilModeTable = `
+    CREATE TABLE IF NOT EXISTS evil_mode (
+      id INT PRIMARY KEY,
+      running BOOLEAN DEFAULT FALSE,
+      host VARCHAR(255),
+      port INT,
+      version VARCHAR(50),
+      username_base VARCHAR(255),
+      login_cmd TEXT,
+      threads INT,
+      proxy_index INT
+    )
+  `;
+  
   await dbPool.query(createProxiesTable);
   await dbPool.query(createBotsTable);
+  await dbPool.query(createEvilModeTable);
+  
+  // Insert default row with id=1 if not exists
+  await dbPool.query(`
+    INSERT INTO evil_mode (id, running) 
+    SELECT 1, FALSE WHERE NOT EXISTS (SELECT 1 FROM evil_mode WHERE id = 1)
+  `);
   
   console.log('[DATABASE] Tables created/verified successfully');
 }
@@ -1017,13 +1223,142 @@ async function loadPersistence() {
       console.log('[DATABASE] No bots to restore.');
     }
     
-    if (proxyRows.length === 0 && botRows.length === 0) {
+    // Restore evil mode if it was running
+    const [evilRows] = await dbPool.query('SELECT * FROM evil_mode WHERE id = 1');
+    if (evilRows.length > 0 && evilRows[0].running) {
+      const row = evilRows[0];
+      evil_state.running = true;
+      evil_state.log = [];
+      evil_state.config = {
+        host: row.host,
+        port: row.port,
+        version: row.version,
+        usernameBase: row.username_base,
+        loginCmd: row.login_cmd,
+        threads: row.threads,
+        proxyIndex: row.proxy_index
+      };
+      evilLog(`😈 Evil Mode resumed automatically from database — target: ${row.threads} bots on ${row.host}:${row.port}`, 'success');
+      console.log(`[DATABASE] Resumed Evil Mode: ${row.threads} bots on ${row.host}:${row.port}`);
+    }
+    
+    if (proxyRows.length === 0 && botRows.length === 0 && (!evilRows.length || !evilRows[0].running)) {
       console.log('[DATABASE] No previous session found. Starting fresh.');
     }
   } catch (err) {
     console.error('[DATABASE ERROR] Failed to load persistence:', err.message);
   }
 }
+
+// ── Evil Mode API Routes ───────────────────────────────────────────────────
+
+app.post('/api/evil/start', requireAuth, (req, res) => {
+  if (evil_state.running) {
+    return res.status(400).json({ success: false, error: 'Evil Mode already running' });
+  }
+
+  const { host, port, version, usernameBase, loginCmd, threads, proxyIndex } = req.body;
+
+  if (!host || !version || !usernameBase) {
+    return res.status(400).json({ success: false, error: 'host, version and usernameBase are required' });
+  }
+
+  if (proxyIndex === undefined || proxyIndex === null || proxies[proxyIndex] === undefined) {
+    return res.status(400).json({ success: false, error: 'A valid proxy must be selected' });
+  }
+
+  const t = Math.max(1, Math.min(200, parseInt(threads) || 5));
+
+  evil_state.running = true;
+  evil_state.log = [];
+  evil_state.config = {
+    host,
+    port: parseInt(port) || 25565,
+    version,
+    usernameBase,
+    loginCmd: loginCmd || '',
+    threads: t,
+    proxyIndex: parseInt(proxyIndex)
+  };
+
+  evilLog(`💀 Swarm launched — target: ${t} bots on ${host}:${evil_state.config.port} via proxy[${proxyIndex}]`, 'success');
+
+  // Save config to database
+  dbPool.query(`
+    UPDATE evil_mode SET 
+      running = TRUE,
+      host = ?,
+      port = ?,
+      version = ?,
+      username_base = ?,
+      login_cmd = ?,
+      threads = ?,
+      proxy_index = ?
+    WHERE id = 1
+  `, [host, parseInt(port) || 25565, version, usernameBase, loginCmd || '', t, parseInt(proxyIndex)]).catch(err => {
+    console.error('[DATABASE ERROR] Failed to save evil_mode start:', err.message);
+  });
+
+  // Stagger initial connections 200ms apart to avoid proxy hammering
+  for (let i = 0; i < t; i++) {
+    setTimeout(() => {
+      if (evil_state.running) createEvilBot();
+    }, i * 200);
+  }
+
+  res.json({ success: true });
+});
+
+app.post('/api/evil/stop', requireAuth, (req, res) => {
+  stopEvilMode();
+  res.json({ success: true });
+});
+
+app.get('/api/evil/status', requireAuth, (req, res) => {
+  const since = parseInt(req.query.since) || 0;
+  const newEntries = evil_state.log.filter(e => e.ts > since);
+
+  res.json({
+    running: evil_state.running,
+    connected: evilConnectedCount(),
+    alive: evilAliveCount(),
+    threads: evil_state.config ? evil_state.config.threads : 0,
+    log: newEntries
+  });
+});
+
+app.post('/api/evil/broadcast', requireAuth, (req, res) => {
+  const { message } = req.body;
+  if (!message) return res.status(400).json({ success: false, error: 'message required' });
+  if (!evil_state.running) return res.status(400).json({ success: false, error: 'Evil Mode not running' });
+
+  let sent = 0;
+  let failed = 0;
+
+  for (const b of evil_state.bots.values()) {
+    if (b.loggedIn && b.instance) {
+      try {
+        b.instance.chat(message);
+        evilLog(`message: ${message} => ✓ sent by ${b.username}`, 'chat');
+        sent++;
+      } catch(e) {
+        evilLog(`message: ${message} => ✗ failed for ${b.username}: ${e.message}`, 'error');
+        failed++;
+      }
+    }
+  }
+
+  if (sent === 0 && failed === 0) {
+    evilLog(`Broadcast: no logged-in bots to send "${message}"`, 'warn');
+  }
+
+  res.json({ success: true, sent, failed });
+});
+
+// Pool maintenance heartbeat — fires every 3 seconds
+setInterval(() => {
+  if (evil_state.running) evilMaintainPool();
+}, 3000);
 
 // Auto-save to database every 30 seconds
 setInterval(() => {

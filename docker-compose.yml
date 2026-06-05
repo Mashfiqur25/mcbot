@@ -4,14 +4,14 @@ services:
     container_name: mc-bot-manager
     restart: unless-stopped
     ports:
-      - "3000:3000"
+      - "${PORT:-3000}:${PORT:-3000}"
     environment:
-      - PORT=3000
-      - DB_HOST=db
-      - DB_PORT=3306
-      - DB_USER=mcbot
-      - DB_PASSWORD=mcbot_password
-      - DB_NAME=minecraft_bot_manager
+      - PORT=${PORT:-3000}
+      - DB_HOST=${DB_HOST:-db}
+      - DB_PORT=${DB_PORT:-3306}
+      - DB_USER=${DB_USER:-mcbot}
+      - DB_PASSWORD=${DB_PASSWORD:-mcbot_password}
+      - DB_NAME=${DB_NAME:-minecraft_bot_manager}
     depends_on:
       db:
         condition: service_healthy
@@ -21,14 +21,14 @@ services:
     container_name: mc-bot-mysql
     restart: unless-stopped
     environment:
-      - MYSQL_ROOT_PASSWORD=root_password
-      - MYSQL_DATABASE=minecraft_bot_manager
-      - MYSQL_USER=mcbot
-      - MYSQL_PASSWORD=mcbot_password
+      - MYSQL_ROOT_PASSWORD=${MYSQL_ROOT_PASSWORD:-root_password}
+      - MYSQL_DATABASE=${DB_NAME:-minecraft_bot_manager}
+      - MYSQL_USER=${DB_USER:-mcbot}
+      - MYSQL_PASSWORD=${DB_PASSWORD:-mcbot_password}
     volumes:
       - mysql_data:/var/lib/mysql
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "mcbot", "-pmcbot_password"]
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "${DB_USER:-mcbot}", "-p${DB_PASSWORD:-mcbot_password}"]
       interval: 10s
       timeout: 5s
       retries: 5

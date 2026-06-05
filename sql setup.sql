@@ -38,7 +38,21 @@ CREATE TABLE IF NOT EXISTS bots (
     INDEX idx_host_port (host, port)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- Evil Mode table
+CREATE TABLE IF NOT EXISTS evil_mode (
+    id INT PRIMARY KEY,
+    running BOOLEAN DEFAULT FALSE,
+    host VARCHAR(255),
+    port INT,
+    version VARCHAR(50),
+    username_base VARCHAR(255),
+    login_cmd TEXT,
+    threads INT,
+    proxy_index INT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 -- Display table information
 SHOW TABLES;
 DESCRIBE proxies;
 DESCRIBE bots;
+DESCRIBE evil_mode;
