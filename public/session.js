@@ -126,25 +126,24 @@ async function loadBotData() {
 
 function updateChat(chatHistory) {
     const chatDisplay = document.getElementById('chat-display');
-    
+
     chatDisplay.innerHTML = chatHistory.map(msg => {
         const time = new Date(msg.timestamp).toLocaleTimeString();
-        
-        // If message has a username, display it prominently
+
         let messageContent = msg.text;
         if (msg.username && msg.type === 'chat') {
-            messageContent = `<strong style="color: #667eea;">${msg.username}:</strong> ${msg.text.replace(msg.username + ':', '').replace('<' + msg.username + '>', '').replace('[' + msg.username + ']', '').trim()}`;
+            const cleanText = msg.text
+                .replace(msg.username + ':', '')
+                .replace('<' + msg.username + '>', '')
+                .replace('[' + msg.username + ']', '')
+                .trim();
+            messageContent = `<strong style="color:#a78bfa;">${msg.username}:</strong> ${cleanText}`;
         }
-        
-        return `
-            <div class="chat-message ${msg.type}">
-                ${messageContent}
-                <span class="chat-timestamp">${time}</span>
-            </div>
-        `;
+
+        // No leading/trailing whitespace inside the template — this is what caused the gaps
+        return `<div class="chat-message ${msg.type}">${messageContent}<span class="chat-timestamp">${time}</span></div>`;
     }).join('');
-    
-    // Auto-scroll to bottom
+
     chatDisplay.scrollTop = chatDisplay.scrollHeight;
 }
 
