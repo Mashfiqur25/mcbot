@@ -1,58 +1,49 @@
--- Minecraft Bot Manager Database Schema
--- This file is for reference only - the application creates tables automatically
--- You can run this manually if you prefer: mysql -u root -p < database_schema.sql
-
--- Create database
-CREATE DATABASE IF NOT EXISTS minecraft_bot_manager;
-USE minecraft_bot_manager;
+-- SQLite schema reference; the application creates these tables automatically.
+-- Run manually with: sqlite3 data/minecraft_bot_manager.sqlite < "sql setup.sql"
 
 -- Proxies table
 CREATE TABLE IF NOT EXISTS proxies (
-    id INT AUTO_INCREMENT PRIMARY KEY,
-    host VARCHAR(255) NOT NULL,
-    port INT NOT NULL,
-    username VARCHAR(255),
-    password VARCHAR(255),
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    host TEXT NOT NULL,
+    port INTEGER NOT NULL,
+    username TEXT,
+    password TEXT,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    INDEX idx_host_port (host, port)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_proxies_host_port ON proxies (host, port);
 
 -- Bots table
 CREATE TABLE IF NOT EXISTS bots (
-    id INT AUTO_INCREMENT PRIMARY KEY,
-    username VARCHAR(255) NOT NULL,
-    host VARCHAR(255) NOT NULL,
-    port INT NOT NULL,
-    version VARCHAR(50) NOT NULL,
-    use_proxy BOOLEAN DEFAULT FALSE,
-    proxy_index INT DEFAULT 0,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL,
+    host TEXT NOT NULL,
+    port INTEGER NOT NULL,
+    version TEXT NOT NULL,
+    use_proxy INTEGER DEFAULT 0,
+    proxy_index INTEGER DEFAULT 0,
     login_command TEXT,
-    anti_afk BOOLEAN DEFAULT TRUE,
-    auto_mining BOOLEAN DEFAULT FALSE,
-    auto_attack BOOLEAN DEFAULT FALSE,
-    attack_interval DECIMAL(4,2) DEFAULT 1.0,
+    anti_afk INTEGER DEFAULT 1,
+    auto_mining INTEGER DEFAULT 0,
+    auto_attack INTEGER DEFAULT 0,
+    attack_interval REAL DEFAULT 1.0,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    INDEX idx_username (username),
-    INDEX idx_host_port (host, port)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_bots_username ON bots (username);
+CREATE INDEX IF NOT EXISTS idx_bots_host_port ON bots (host, port);
 
 -- Evil Mode table
 CREATE TABLE IF NOT EXISTS evil_mode (
-    id INT PRIMARY KEY,
-    running BOOLEAN DEFAULT FALSE,
-    host VARCHAR(255),
-    port INT,
-    version VARCHAR(50),
-    username_base VARCHAR(255),
+    id INTEGER PRIMARY KEY,
+    running INTEGER DEFAULT 0,
+    host TEXT,
+    port INTEGER,
+    version TEXT,
+    username_base TEXT,
     login_cmd TEXT,
-    threads INT,
-    proxy_index INT
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    threads INTEGER,
+    proxy_index INTEGER
+);
 
--- Display table information
-SHOW TABLES;
-DESCRIBE proxies;
-DESCRIBE bots;
-DESCRIBE evil_mode;
+INSERT OR IGNORE INTO evil_mode (id, running) VALUES (1, 0);

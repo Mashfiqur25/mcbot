@@ -6,26 +6,17 @@ const bodyParser = require('body-parser');
 const mineflayer = require('mineflayer');
 const { SocksClient } = require('socks');
 const crypto = require('crypto');
+const fs = require('fs');
 const path = require('path');
-const mysql = require('mysql2/promise');
+const Database = require('better-sqlite3');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 const PASSWORD = 'admin123';
 
-// MySQL Database Configuration
-const DB_CONFIG = {
-  host: process.env.DB_HOST || 'localhost',
-  port: parseInt(process.env.DB_PORT) || 3306,
-  user: process.env.DB_USER || 'root',
-  password: process.env.DB_PASSWORD || '',
-  database: process.env.DB_NAME || 'minecraft_bot_manager',
-  waitForConnections: true,
-  connectionLimit: 10,
-  queueLimit: 0
-};
+const DB_FILE = path.resolve(__dirname, process.env.DB_FILE || 'data/minecraft_bot_manager.sqlite');
 
-let dbPool;
+let db;
 
 // In-memory storage
 const authTokens = new Set();
@@ -212,95 +203,79 @@ function stopEvilMode() {
   evil_state.bots.clear();
   evil_state.config = null;
   
-  dbPool.query('UPDATE evil_mode SET running = FALSE WHERE id = 1').catch(err => {
+  try {
+    db.prepare('UPDATE evil_mode SET running = 0 WHERE id = 1').run();
+  } catch (err) {
     console.error('[DATABASE ERROR] Failed to save evil_mode stop:', err.message);
-  });
+  }
 }
 
 
 // Initialize Database Connection
 async function initDatabase() {
   try {
-    const connection = await mysql.createConnection({
-      host: DB_CONFIG.host,
-      port: DB_CONFIG.port,
-      user: DB_CONFIG.user,
-      password: DB_CONFIG.password
-    });
-    
-    await connection.query(`CREATE DATABASE IF NOT EXISTS ${DB_CONFIG.database}`);
-    await connection.end();
-    
-    dbPool = mysql.createPool(DB_CONFIG);
-    await createTables();
-    
-    console.log('[DATABASE] Connected to MySQL successfully');
-    console.log(`[DATABASE] Using database: ${DB_CONFIG.database}`);
-    console.log(`[DATABASE] Host: ${DB_CONFIG.host}:${DB_CONFIG.port}`);
+    fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
+    db = new Database(DB_FILE);
+    db.pragma('journal_mode = WAL');
+    db.pragma('busy_timeout = 5000');
+    createTables();
+
+    console.log('[DATABASE] Connected to SQLite successfully');
+    console.log(`[DATABASE] File: ${DB_FILE}`);
   } catch (err) {
-    console.error('[DATABASE ERROR] Failed to connect to MySQL:', err.message);
-    console.error('[DATABASE ERROR] Please ensure MySQL is running and credentials are correct');
+    console.error('[DATABASE ERROR] Failed to initialize SQLite:', err.message);
     process.exit(1);
   }
 }
 
 // Create Database Tables
-async function createTables() {
-  const createProxiesTable = `
+function createTables() {
+  db.exec(`
     CREATE TABLE IF NOT EXISTS proxies (
-      id INT AUTO_INCREMENT PRIMARY KEY,
-      host VARCHAR(255) NOT NULL,
-      port INT NOT NULL,
-      username VARCHAR(255),
-      password VARCHAR(255),
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      host TEXT NOT NULL,
+      port INTEGER NOT NULL,
+      username TEXT,
+      password TEXT,
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
-    )
-  `;
-  
-  const createBotsTable = `
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_proxies_host_port ON proxies (host, port);
+
     CREATE TABLE IF NOT EXISTS bots (
-      id INT AUTO_INCREMENT PRIMARY KEY,
-      username VARCHAR(255) NOT NULL,
-      host VARCHAR(255) NOT NULL,
-      port INT NOT NULL,
-      version VARCHAR(50) NOT NULL,
-      use_proxy BOOLEAN DEFAULT FALSE,
-      proxy_index INT DEFAULT 0,
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      username TEXT NOT NULL,
+      host TEXT NOT NULL,
+      port INTEGER NOT NULL,
+      version TEXT NOT NULL,
+      use_proxy INTEGER DEFAULT 0,
+      proxy_index INTEGER DEFAULT 0,
       login_command TEXT,
-      anti_afk BOOLEAN DEFAULT TRUE,
-      auto_mining BOOLEAN DEFAULT FALSE,
-      auto_attack BOOLEAN DEFAULT FALSE,
-      attack_interval DECIMAL(4,2) DEFAULT 1.0,
+      anti_afk INTEGER DEFAULT 1,
+      auto_mining INTEGER DEFAULT 0,
+      auto_attack INTEGER DEFAULT 0,
+      attack_interval REAL DEFAULT 1.0,
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
-    )
-  `;
-  
-  const createEvilModeTable = `
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_bots_username ON bots (username);
+    CREATE INDEX IF NOT EXISTS idx_bots_host_port ON bots (host, port);
+
     CREATE TABLE IF NOT EXISTS evil_mode (
-      id INT PRIMARY KEY,
-      running BOOLEAN DEFAULT FALSE,
-      host VARCHAR(255),
-      port INT,
-      version VARCHAR(50),
-      username_base VARCHAR(255),
+      id INTEGER PRIMARY KEY,
+      running INTEGER DEFAULT 0,
+      host TEXT,
+      port INTEGER,
+      version TEXT,
+      username_base TEXT,
       login_cmd TEXT,
-      threads INT,
-      proxy_index INT
-    )
-  `;
-  
-  await dbPool.query(createProxiesTable);
-  await dbPool.query(createBotsTable);
-  await dbPool.query(createEvilModeTable);
-  
-  // Insert default row with id=1 if not exists
-  await dbPool.query(`
-    INSERT INTO evil_mode (id, running) 
-    SELECT 1, FALSE WHERE NOT EXISTS (SELECT 1 FROM evil_mode WHERE id = 1)
+      threads INTEGER,
+      proxy_index INTEGER
+    );
+
+    INSERT OR IGNORE INTO evil_mode (id, running) VALUES (1, 0);
   `);
-  
+
   console.log('[DATABASE] Tables created/verified successfully');
 }
 
@@ -1119,21 +1094,24 @@ function addChatMessage(botId, text, type = 'chat', username = null) {
 // Database Persistence
 async function savePersistence() {
   try {
-    await dbPool.query('DELETE FROM proxies');
-    
-    if (proxies.length > 0) {
-      const proxyValues = proxies.map(p => [p.host, p.port, p.username || '', p.password || '']);
-      await dbPool.query(
-        'INSERT INTO proxies (host, port, username, password) VALUES ?',
-        [proxyValues]
-      );
-    }
-    
-    await dbPool.query('DELETE FROM bots');
-    
     const botArray = Array.from(bots.values());
-    if (botArray.length > 0) {
-      const botValues = botArray.map(bot => [
+    db.transaction(() => {
+      db.prepare('DELETE FROM proxies').run();
+      db.prepare('DELETE FROM bots').run();
+
+      const insertProxy = db.prepare(
+        'INSERT INTO proxies (host, port, username, password) VALUES (?, ?, ?, ?)'
+      );
+      proxies.forEach(proxy => insertProxy.run(
+        proxy.host, proxy.port, proxy.username || '', proxy.password || ''
+      ));
+
+      const insertBot = db.prepare(`
+        INSERT INTO bots (username, host, port, version, use_proxy, proxy_index,
+          login_command, anti_afk, auto_mining, auto_attack, attack_interval)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      botArray.forEach(bot => insertBot.run(
         bot.username,
         bot.host,
         bot.port,
@@ -1145,14 +1123,8 @@ async function savePersistence() {
         bot.autoMining ? 1 : 0,
         bot.autoAttack ? 1 : 0,
         bot.attackInterval
-      ]);
-      
-      await dbPool.query(
-        `INSERT INTO bots (username, host, port, version, use_proxy, proxy_index, 
-         login_command, anti_afk, auto_mining, auto_attack, attack_interval) VALUES ?`,
-        [botValues]
-      );
-    }
+      ));
+    })();
     
     console.log(`[DATABASE] Saved state: ${botArray.length} bots, ${proxies.length} proxies`);
   } catch (err) {
@@ -1164,7 +1136,7 @@ async function loadPersistence() {
   try {
     console.log('[DATABASE] Loading previous session...');
     
-    const [proxyRows] = await dbPool.query('SELECT * FROM proxies ORDER BY id');
+    const proxyRows = db.prepare('SELECT * FROM proxies ORDER BY id').all();
     
     if (proxyRows.length > 0) {
       proxyRows.forEach(row => {
@@ -1182,7 +1154,7 @@ async function loadPersistence() {
       console.log(`[DATABASE] Checking ${proxies.length} restored proxies...`);
     }
     
-    const [botRows] = await dbPool.query('SELECT * FROM bots ORDER BY id');
+    const botRows = db.prepare('SELECT * FROM bots ORDER BY id').all();
     
     if (botRows.length > 0) {
       setTimeout(() => {
@@ -1224,9 +1196,9 @@ async function loadPersistence() {
     }
     
     // Restore evil mode if it was running
-    const [evilRows] = await dbPool.query('SELECT * FROM evil_mode WHERE id = 1');
-    if (evilRows.length > 0 && evilRows[0].running) {
-      const row = evilRows[0];
+    const evilRow = db.prepare('SELECT * FROM evil_mode WHERE id = 1').get();
+    if (evilRow && evilRow.running) {
+      const row = evilRow;
       evil_state.running = true;
       evil_state.log = [];
       evil_state.config = {
@@ -1242,7 +1214,7 @@ async function loadPersistence() {
       console.log(`[DATABASE] Resumed Evil Mode: ${row.threads} bots on ${row.host}:${row.port}`);
     }
     
-    if (proxyRows.length === 0 && botRows.length === 0 && (!evilRows.length || !evilRows[0].running)) {
+    if (proxyRows.length === 0 && botRows.length === 0 && (!evilRow || !evilRow.running)) {
       console.log('[DATABASE] No previous session found. Starting fresh.');
     }
   } catch (err) {
@@ -1284,9 +1256,10 @@ app.post('/api/evil/start', requireAuth, (req, res) => {
   evilLog(`💀 Swarm launched — target: ${t} bots on ${host}:${evil_state.config.port} via proxy[${proxyIndex}]`, 'success');
 
   // Save config to database
-  dbPool.query(`
-    UPDATE evil_mode SET 
-      running = TRUE,
+  try {
+    db.prepare(`
+      UPDATE evil_mode SET
+      running = 1,
       host = ?,
       port = ?,
       version = ?,
@@ -1295,9 +1268,10 @@ app.post('/api/evil/start', requireAuth, (req, res) => {
       threads = ?,
       proxy_index = ?
     WHERE id = 1
-  `, [host, parseInt(port) || 25565, version, usernameBase, loginCmd || '', t, parseInt(proxyIndex)]).catch(err => {
+    `).run(host, parseInt(port) || 25565, version, usernameBase, loginCmd || '', t, parseInt(proxyIndex));
+  } catch (err) {
     console.error('[DATABASE ERROR] Failed to save evil_mode start:', err.message);
-  });
+  }
 
   // Stagger initial connections 200ms apart to avoid proxy hammering
   for (let i = 0; i < t; i++) {

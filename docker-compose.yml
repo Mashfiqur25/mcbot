@@ -7,32 +7,9 @@ services:
       - "${PORT:-3000}:${PORT:-3000}"
     environment:
       - PORT=${PORT:-3000}
-      - DB_HOST=${DB_HOST:-db}
-      - DB_PORT=${DB_PORT:-3306}
-      - DB_USER=${DB_USER:-mcbot}
-      - DB_PASSWORD=${DB_PASSWORD:-mcbot_password}
-      - DB_NAME=${DB_NAME:-minecraft_bot_manager}
-    depends_on:
-      db:
-        condition: service_healthy
-
-  db:
-    image: mysql:8.0
-    container_name: mc-bot-mysql
-    restart: unless-stopped
-    environment:
-      - MYSQL_ROOT_PASSWORD=${MYSQL_ROOT_PASSWORD:-root_password}
-      - MYSQL_DATABASE=${DB_NAME:-minecraft_bot_manager}
-      - MYSQL_USER=${DB_USER:-mcbot}
-      - MYSQL_PASSWORD=${DB_PASSWORD:-mcbot_password}
+      - DB_FILE=/app/data/minecraft_bot_manager.sqlite
     volumes:
-      - mysql_data:/var/lib/mysql
-    healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "${DB_USER:-mcbot}", "-p${DB_PASSWORD:-mcbot_password}"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 30s
+      - sqlite_data:/app/data
 
 volumes:
-  mysql_data:
+  sqlite_data:
