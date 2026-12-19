@@ -27,6 +27,9 @@ RUN npm prune --omit=dev
 # Copy application source code with proper non-privileged user permissions
 COPY --chown=node:node . .
 
+# Create a writable mount point for the SQLite database volume
+RUN mkdir -p /app/data && chown node:node /app/data
+
 # Expose the application port
 EXPOSE 3000
 
